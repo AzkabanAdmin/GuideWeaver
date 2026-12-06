@@ -1,0 +1,12 @@
+package-as: RXPBestQuest
+
+enable-nolib-creation: no
+
+ignore:
+  - README.md
+  - DEVELOPMENT.md
+  - LICENSE
+  - .gitignore
+  - .github
+  - scripts
+  - tests

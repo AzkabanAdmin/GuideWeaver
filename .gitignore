@@ -1,0 +1,13 @@
+# Editor / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Packaging / build artifacts
+.release/
+*.zip
+
+# Local scratch
+*.bak
+*.tmp

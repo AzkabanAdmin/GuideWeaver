@@ -1,0 +1,22 @@
+## Interface: 16001, 11509
+## Title: RXP Best Quest |cff00ccff(Pre-Req Injector)|r
+## Notes: Dynamically evaluates and weaves worthwhile missing quests and prerequisite chains into RestedXP routes.
+## Author: Jaxte
+## Version: 1.0.0
+## Category: Quests
+## Dependencies: RXPGuides, Questie
+## OptionalDeps: RXPReloaded Vanilla, QuestieDB
+## SavedVariables: RXPBestQuestDB
+## SavedVariablesPerCharacter: RXPBestQuestCharDB
+## DefaultState: enabled
+
+Core.lua
+Settings.lua
+GuideStepIndex.lua
+PayoffAnalyzer.lua
+ChainResolver.lua
+WorthEvaluator.lua
+RoutePlanner.lua
+StepSynthesizer.lua
+Injector.lua
+UI.lua

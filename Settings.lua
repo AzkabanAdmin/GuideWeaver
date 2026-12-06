@@ -1,0 +1,279 @@
+local addonName, addon = ...
+addon = _G.RXPBestQuest or addon
+
+local LibStub = _G.LibStub
+
+function addon:GetOptionsTable()
+    local p = function() return self.db.profile end
+
+    return {
+        type = "group",
+        name = "RXP Best Quest",
+        get = function(info)
+            return p()[info[#info]]
+        end,
+        set = function(info, value)
+            p()[info[#info]] = value
+            self:RequestGuideReload()
+            if self.RefreshUI then
+                self:SafeCall("RefreshUI", self.RefreshUI, self)
+            end
+        end,
+        args = {
+            headerDesc = {
+                order = 1,
+                type = "description",
+                name = "Dynamically scans your active RestedXP guide (and upcoming chapters) to evaluate missing quests and prerequisite chains, weaving worthwhile steps onto stops you already pass.",
+                fontSize = "medium",
+            },
+            enabled = {
+                order = 2,
+                type = "toggle",
+                name = "Enable RXP Best Quest",
+                desc = "Master toggle. Disabling immediately restores the stock RestedXP guide steps.",
+                width = "full",
+            },
+            generalGroup = {
+                order = 10,
+                type = "group",
+                inline = true,
+                name = "Injection Behavior",
+                args = {
+                    injectionMode = {
+                        order = 1,
+                        type = "select",
+                        name = "Injection Mode",
+                        desc = "Auto-Inject weaves worthwhile prerequisites directly into the guide. Prompt Mode holds candidate chains until you approve them via the RXP frame badge or /rxpbq.",
+                        values = {
+                            auto = "Auto-Inject (Seamless)",
+                            prompt = "Prompt / Review First",
+                        },
+                    },
+                    showStepNote = {
+                        order = 2,
+                        type = "toggle",
+                        name = "Show Subtle Note on Injected Steps",
+                        desc = "Adds a quiet note line on injected steps showing which guide quest the step unlocks.",
+                    },
+                    preferAuthoredSteps = {
+                        order = 3,
+                        type = "toggle",
+                        name = "Prefer RXP-Authored Steps",
+                        desc = "Reuses hand-written step instructions (gossip, items, hints) from other installed RXP guides before falling back to QuestieDB step synthesis.",
+                    },
+                    lookaheadGuides = {
+                        order = 4,
+                        type = "range",
+                        name = "Chapter Lookahead (#next)",
+                        desc = "How many upcoming guide chapters to scan ahead so prerequisites can be picked up while your current guide passes nearby.",
+                        min = 0,
+                        max = 3,
+                        step = 1,
+                    },
+                },
+            },
+            scopeGroup = {
+                order = 20,
+                type = "group",
+                inline = true,
+                name = "Quest Types & Breadcrumbs",
+                args = {
+                    includeOptionalTurnIns = {
+                        order = 1,
+                        type = "toggle",
+                        name = "Recover Cross-Guide Optional Turn-Ins",
+                        desc = "Evaluates #optional / skip-if-missing turn-ins (quests started in earlier chapters) and injects their pickup/objectives when XP vs. detour is worthwhile.",
+                        width = "double",
+                    },
+                    breadcrumbMode = {
+                        order = 2,
+                        type = "select",
+                        name = "Optional Breadcrumbs",
+                        desc = "Controls how optional breadcrumb quests are handled before their follow-up quest is accepted.",
+                        values = {
+                            off = "Off (Never inject breadcrumbs)",
+                            opportunistic = "Opportunistic Only (Zero/Near Detour)",
+                            worth_it = "Whenever Worth XP/Detour Score",
+                        },
+                    },
+                    breadcrumbMaxYards = {
+                        order = 3,
+                        type = "range",
+                        name = "Opportunistic Breadcrumb Radius (yds)",
+                        desc = "Maximum marginal detour distance (in yards) to grab an optional breadcrumb in Opportunistic mode.",
+                        min = 50,
+                        max = 500,
+                        step = 25,
+                        disabled = function() return p().breadcrumbMode ~= "opportunistic" end,
+                    },
+                    skipEliteSolo = {
+                        order = 4,
+                        type = "toggle",
+                        name = "Skip Outdoor Elite Prerequisites",
+                        desc = "Avoids auto-injecting non-dungeon Elite prerequisite quests unless manually forced in /rxpbq.",
+                        width = "double",
+                    },
+                },
+            },
+            worthGroup = {
+                order = 30,
+                type = "group",
+                inline = true,
+                name = "Worth-It Scoring & Detour Limits",
+                args = {
+                    minWorthRatio = {
+                        order = 1,
+                        type = "range",
+                        name = "Worth-It Strictness",
+                        desc = "Minimum Reward-to-Cost score required to auto-inject a chain. Lower values inject more quests; higher values only inject high-XP / very close chains.",
+                        min = 0.25,
+                        max = 2.0,
+                        step = 0.05,
+                    },
+                    maxDetourYards = {
+                        order = 2,
+                        type = "range",
+                        name = "Max Route Detour (yds)",
+                        desc = "Maximum extra travel distance allowed for a standard prerequisite chain before marking it Skipped.",
+                        min = 300,
+                        max = 5000,
+                        step = 100,
+                    },
+                    dungeonBonusMultiplier = {
+                        order = 3,
+                        type = "range",
+                        name = "Dungeon Quest Priority Multiplier",
+                        desc = "Boosts the value score of Dungeon quest chains so dungeon prerequisites are prioritized.",
+                        min = 1.0,
+                        max = 3.0,
+                        step = 0.05,
+                    },
+                    maxChainDepth = {
+                        order = 4,
+                        type = "range",
+                        name = "Max Prerequisite Chain Depth",
+                        desc = "Maximum number of uncompleted quests in a prerequisite chain to resolve recursively.",
+                        min = 1,
+                        max = 8,
+                        step = 1,
+                    },
+                },
+            },
+            alertsGroup = {
+                order = 35,
+                type = "group",
+                inline = true,
+                name = "Important Chain & Reward Alerts",
+                args = {
+                    alertImportantSkips = {
+                        order = 1,
+                        type = "toggle",
+                        name = "Alert When Far Skips Forfeit Major Chains/Rewards",
+                        desc = "Flags far/cross-continent prerequisites when skipping them also forfeits multi-quest chains ahead, Dungeon quests, Rare/Epic items, or class gear upgrades.",
+                        width = "full",
+                    },
+                    inlineImportantSkipNote = {
+                        order = 2,
+                        type = "toggle",
+                        name = "Inline Heads-Up on Affected Guide Step",
+                        desc = "Appends a non-blocking warning note on the guide step explaining what downstream chain/reward will be skipped and how to Force Inject.",
+                        width = "double",
+                        disabled = function() return not p().alertImportantSkips end,
+                    },
+                    chatAlertImportantSkips = {
+                        order = 3,
+                        type = "toggle",
+                        name = "One-Line Chat Alert on Guide Switch",
+                        desc = "Prints a single heads-up line in chat when loading a guide that recommends skipping a far but high-value chain.",
+                        width = "double",
+                        disabled = function() return not p().alertImportantSkips end,
+                    },
+                },
+            },
+            uiGroup = {
+                order = 40,
+                type = "group",
+                inline = true,
+                name = "UI & Diagnostics",
+                args = {
+                    showRXPBadge = {
+                        order = 1,
+                        type = "toggle",
+                        name = "Show Status Pill on RXP Window",
+                        desc = "Displays a compact clickable badge on the RXP Guide Window when chains are injected or awaiting review.",
+                    },
+                    chatNotifications = {
+                        order = 2,
+                        type = "toggle",
+                        name = "Chat Summary on Guide Load",
+                        desc = "Prints a one-line summary in chat when prerequisites are woven into a newly loaded guide.",
+                    },
+                    debug = {
+                        order = 3,
+                        type = "toggle",
+                        name = "Debug Logging",
+                        desc = "Outputs detailed chain scoring and route placement logs to chat.",
+                    },
+                    openInspector = {
+                        order = 4,
+                        type = "execute",
+                        name = "Open Chain Inspector (/rxpbq)",
+                        func = function()
+                            if self.ToggleInspector then
+                                self:ToggleInspector(true)
+                            end
+                        end,
+                    },
+                    resetOverrides = {
+                        order = 5,
+                        type = "execute",
+                        name = "Clear Character Overrides",
+                        desc = "Clears all per-character Force/Ignore quest choices.",
+                        func = function()
+                            self:HandleSlashCommand("reset")
+                        end,
+                    },
+                },
+            },
+        },
+    }
+end
+
+function addon:SetupSettings()
+    if not LibStub then return end
+    local AceConfig = LibStub("AceConfig-3.0", true)
+    local AceConfigDialog = LibStub("AceConfigDialog-3.0", true)
+    if not (AceConfig and AceConfigDialog) then return end
+
+    AceConfig:RegisterOptionsTable(addonName, function()
+        return self:GetOptionsTable()
+    end)
+
+    local ok, frameOrCategory, categoryId = pcall(AceConfigDialog.AddToBlizOptions, AceConfigDialog, addonName, "RXP Best Quest")
+    if ok then
+        self.optionsFrame = frameOrCategory
+        self.optionsCategoryId = categoryId
+    end
+
+    local AceDBOptions = LibStub("AceDBOptions-3.0", true)
+    if AceDBOptions and self.db then
+        local profileOpts = AceDBOptions:GetOptionsTable(self.db)
+        AceConfig:RegisterOptionsTable(addonName .. "_Profiles", profileOpts)
+        pcall(AceConfigDialog.AddToBlizOptions, AceConfigDialog, addonName .. "_Profiles", "Profiles", "RXP Best Quest")
+    end
+end
+
+function addon:OpenSettings()
+    if _G.InCombatLockdown and _G.InCombatLockdown() then
+        self:Notify("Cannot open settings during combat.")
+        return
+    end
+    local AceConfigDialog = LibStub and LibStub("AceConfigDialog-3.0", true)
+    if _G.Settings and _G.Settings.OpenToCategory and self.optionsCategoryId then
+        local ok = pcall(_G.Settings.OpenToCategory, self.optionsCategoryId)
+        if ok then return end
+    end
+    if AceConfigDialog then
+        AceConfigDialog:Open(addonName)
+    end
+end
