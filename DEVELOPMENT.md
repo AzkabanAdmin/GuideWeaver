@@ -42,7 +42,7 @@ You can validate all routing, chain resolution, payoff scanning, and RXP step sy
 .\scripts\run-tests.ps1
 ```
 
-`scripts/run-tests.ps1` automatically finds `lua`, `luajit`, or VS Code's bundled `lua-language-server.exe` runtime and executes `tests/run_tests.lua` (15 end-to-end test suites mocking `RXPGuides`, `QuestieDB`, `QuestXP`, `ZoneDB`, and `HereBeDragons-2.0`).
+`scripts/run-tests.ps1` automatically finds `lua`, `luajit`, or VS Code's bundled `lua-language-server.exe` runtime and executes `tests/run_tests.lua` (22 end-to-end test suites mocking `RXPGuides`, `QuestieDB`, `QuestXP`, `ZoneDB`, and `HereBeDragons-2.0`).
 
 ---
 
@@ -56,12 +56,13 @@ Files load in the exact order listed in `RXPBestQuest.toc`:
 | `Settings.lua` | `AceConfig-3.0` options panel in Blizzard AddOn Settings (`RXP Best Quest`) and `/rxpbq config`. |
 | `GuideStepIndex.lua` | Lazily indexes `.accept` / `.complete` / `.turnin` steps from other installed RXP guides in memory, isolating single-quest elements out of shared multi-quest hub steps so RXP's custom hints (gossip, items, auras) can be reused. |
 | `PayoffAnalyzer.lua` | Builds a non-blocking reverse prerequisite & quest-reward index over `QuestieDB` (`2,000` IDs/tick) and traces up to 10 hops ahead to find cumulative chain XP, Dungeon finales, Rare/Epic rewards, RXP `ItemUpgrades` stat upgrades, bags, and spells. |
-| `ChainResolver.lua` | Scans `currentGuide.steps[currentStep..N]` plus `#next` lookahead guides to find missing pickups (including mid-guide jumps and `#optional` cross-guide turn-ins), recursive `preQuestSingle` (OR) / `preQuestGroup` (AND) chains, and opportunistic breadcrumbs. |
-| `RoutePlanner.lua` | Propagates world coordinates `(wx, wy, instance)` across steps and runs monotonic Dynamic Programming (`dp[task][slot]`) to weave `accept -> complete -> turnin` onto existing hubs/camps along your route while protecting `#completewith next` step pairs. |
-| `WorthEvaluator.lua` | Weighs immediate + end-of-chain payoff against marginal world-yard detour and combat load. Classifies candidates as `INJECT`, `FORCED`, `SKIPPED`, `IGNORED`, or `RECOMMENDED_SKIP` (when a far skip forfeits an important chain/reward ahead). |
+| `ChainResolver.lua` | Scans `currentGuide.steps[currentStep..N]`, `#next` lookahead guides, and queued Dungeon Prep targets to find missing pickups, recursive `preQuestSingle` (OR) / `preQuestGroup` (AND) chains, party sync matches, and opportunistic breadcrumbs. |
+| `DungeonPrep.lua` | Scans Classic & custom Forever dungeon quests via `QuestieDB` + `ZoneDB`, audits missing outdoor prerequisite chains, and manages the 1-click Dungeon Prep route queue. |
+| `RoutePlanner.lua` | Propagates `(wx, wy, instance, uiMapId)` coordinates, guards against `.hs` / `.fly` / boat teleport triangles and 20/25 Quest Log overflows, and runs monotonic DP (`dp[task][slot]`) while protecting `#completewith next` step pairs. |
+| `WorthEvaluator.lua` | Weighs immediate + end-of-chain payoff (plus party sync & group Elite rules) against terrain-aware detour and Quest Log capacity. Classifies candidates as `INJECT`, `FORCED`, `SKIPPED`, `IGNORED`, or `RECOMMENDED_SKIP`. |
 | `StepSynthesizer.lua` | Compiles authored templates or `QuestieDB`-derived RXP DSL lines via `rxp.ParseLine`, stamping deterministic `stepId`s (`0x40000000 + questId * 16 + stage`) so `/reload` preserves exact step progress, plus the `Woven Step` chain-link icon. |
-| `Injector.lua` | Wraps `rxp.ProcessGuideTable` non-destructively (before RXP builds `#labels`, UI rows, arrow waypoints, or map pins) and attaches non-blocking inline warnings for `RECOMMENDED_SKIP` steps. |
-| `UI.lua` | Anchors the `+N Pre-Reqs` / `! N Far Chain` status pill to RXP's active Guide Window (supports both RXP v2 and legacy v1 frames) and renders the `/rxpbq` `AceGUI` Chain Inspector. |
+| `Injector.lua` | Wraps `rxp.ProcessGuideTable` non-destructively, supports 1-click `Stock Preview` comparison, commits Quest Log occupancy across woven chains, and attaches non-blocking inline warnings for `RECOMMENDED_SKIP` steps. |
+| `UI.lua` | Pure native WoW minimalist UI (zero `AceGUI` dependency): tucks a compact corner tab onto RXP's Guide Window with a right-click quick-skip menu and a slim `276px` pop-out side drawer (`Guide` & `Dungeons` tabs). |
 
 ---
 

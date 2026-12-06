@@ -1,26 +1,31 @@
 # RXP Best Quest
 
-**RXP Best Quest** (`RXPBestQuest`) is a standalone, non-invasive companion addon for **RestedXP Guides** (`RXPGuides`) and **Questie** (`Questie` / `QuestieDB`) on WoW Forever & Classic Era.
+**RXP Best Quest** (`RXPBestQuest`) is an ultra-minimal, non-invasive sidecar addon for **RestedXP Guides** (`RXPGuides`) and **Questie** (`Questie` / `QuestieDB`) across WoW Forever, Classic Era, Anniversary/TBC, and Classic Progression.
 
-When switching guides mid-character, starting a dungeon guide, or skipping chapters, guides frequently assume you have already completed prerequisites or picked up quests from earlier chapters. Instead of discovering a missing prerequisite only when you arrive at the quest giver, **RXP Best Quest** reads your loaded guide (and upcoming `#next` chapters) ahead of time, evaluates whether missing quests/chains are **worth your time** (XP vs. route detour), and dynamically weaves pickup, objective, and turn-in steps right into the spots along your route where you are already stopping nearby.
+When switching guides mid-character, jumping into a dungeon, or skipping chapters, guides frequently assume you completed prerequisites from earlier chapters. **RXP Best Quest** scans your loaded guide (and upcoming `#next` chapters) ahead of time, evaluates whether missing quests/chains are **worth your time**, and dynamically weaves `accept` → `complete` → `turnin` steps onto hubs and camps you already pass—without ever modifying upstream addon files.
 
 ## Key Features
 
-- **100% Standalone Sidecar**: Zero modifications to `RXPGuides`, `RXPReloaded Vanilla`, or `Questie`. Safe across upstream addon updates with `xpcall` fault-isolated hooks.
-- **Ahead-of-Time Chain & Pickup Auditing**: Detects missing quest pickups, recursive `preQuestSingle` / `preQuestGroup` chains, cross-guide `#optional` turn-ins, and zero-detour breadcrumbs—plus configurable `#next` chapter lookahead.
-- **"Worth It" Evaluator & End-of-Chain Payoff Scanner**: Traces full multi-hop downstream chains across `QuestieDB` and RXP `ItemUpgrades` (cumulative XP, Dungeon finales, Rare/Epic gear, stat upgrades, bags, and spells) so high-reward chains aren't dismissed prematurely.
-- **"Important, But Far" (`RECOMMENDED_SKIP`) Alerts**: If a prerequisite is genuinely far or cross-continent yet skipping it forfeits a major follow-up chain, Dungeon quest, or Rare/upgrade item ahead, you get a clear amber alert on the RXP pill, an inline heads-up note on that step, and 1-click **Force Inject** / **Dismiss** in `/rxpbq`.
-- **Dynamic Programming Route Weaver**: Splits and inserts `accept` → `complete` → `turnin` sub-steps onto existing hubs and mob camps along your guide's path while preserving causal order, `#label` jumps, and saved `stepId` progress across `/reload`.
-- **Authored Step Reuse + QuestieDB Synthesis**: Reuses RXP's own hand-written steps when an earlier guide covers a prerequisite, and synthesizes native RXP steps from `QuestieDB` when not.
+- **100% Pure Sidecar ("Do No Harm" Design)**: Zero modifications to `RXPGuides` or `Questie`, `xpcall` fault-isolated hooks, and 1-click **Stock Preview** to compare unmodified RXP vs. woven steps live.
+- **Minimal Pop-Out Side Tab**: Tucks a tiny `~28–48px` tab flush onto the corner of your RXP Guide Window. Click to slide out a slim `276px` side drawer (`Guide` & `Dungeons` tabs), Alt-Click to toggle **Stock Preview**, or Right-Click to 1-click skip any woven quest.
+- **Teleport, Terrain & 20/20 Quest Log Guards**:
+  - **Hearthstone / Flight / Boat Guard**: Never mistakes quests sitting underneath a `.hs` or `.fly` line for a 0-yard detour.
+  - **Cross-Zone Terrain Awareness**: Penalizes straight-line shortcuts across mountain borders between zones.
+  - **Quest Log Capacity Protection**: Simulates your 20/25 Quest Log across the chapter so woven quests never block main-guide pickups.
+  - **Party Sync Awareness**: Automatically relaxes solo outdoor Elite filters when grouped (`2+` party) and boosts chains your party members are already on.
+- **Dungeon Pre-Quest Ready Check (`/rxpbq dungeons`)**: Audits Classic & custom Forever dungeons near your level, highlights missing outdoor pre-chains + Rare/Epic payoffs, and lets you 1-click **Queue** them so they weave automatically whenever your leveling route passes nearby.
+- **End-of-Chain Payoff Scanner & Far-Chain Alerts**: Traces up to 10 hops ahead across `QuestieDB` and RXP `ItemUpgrades`—rescuing high-payoff chains and alerting (`RECOMMENDED_SKIP`) when a far skip forfeits a major chain, Dungeon quest, or Rare/Epic upgrade.
 
 ## Commands
 
-- `/rxpbq` — Open the **Chain Inspector** to view injected/skipped chains, XP, detour distance, and Force/Ignore overrides.
-- `/rxpbq config` — Open the **Settings** panel (Auto-Inject vs. Prompt mode, Lookahead chapters, Optional Turn-Ins, Breadcrumbs, and Worth/Detour sliders).
+- `/rxpbq` — Toggle the slim **Pop-Out Side Drawer** beside RXP (`Guide` | `Dungeons`).
+- `/rxpbq dungeons` — Open directly to the **Dungeon Pre-Quest Ready Check** tab.
+- `/rxpbq stock` — Toggle **Stock Preview** (compare unmodified RXP vs. woven steps).
+- `/rxpbq config` — Open **Settings** in Blizzard AddOn Options.
 - `/rxpbq reload` — Re-evaluate and reload the active guide immediately.
 
 ## Local Development & Multi-Computer Setup
 
 Run `./scripts/link-addon.ps1` in PowerShell to create a directory junction from your WoW `Interface\AddOns\RXPBestQuest` folder to this repository, then `/reload` in-game. Run `./scripts/run-tests.ps1` to execute the offline test suite.
 
-See [DEVELOPMENT.md](DEVELOPMENT.md) for the full multi-computer setup guide, module architecture map, and RXP/Questie integration notes.
+See [DEVELOPMENT.md](DEVELOPMENT.md) for the multi-computer setup guide, module architecture map, and CurseForge/Wago publishing instructions.

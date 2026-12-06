@@ -109,9 +109,27 @@ function addon:GetOptionsTable()
                     skipEliteSolo = {
                         order = 4,
                         type = "toggle",
-                        name = "Skip Outdoor Elite Prerequisites",
-                        desc = "Avoids auto-injecting non-dungeon Elite prerequisite quests unless manually forced in /rxpbq.",
-                        width = "double",
+                        name = "Skip Outdoor Elite Prerequisites (Solo)",
+                        desc = "Avoids auto-injecting non-dungeon Elite prerequisite quests when solo unless manually forced.",
+                    },
+                    autoAllowEliteInGroup = {
+                        order = 5,
+                        type = "toggle",
+                        name = "Allow Outdoor Elites in Party (2+)",
+                        desc = "Automatically relaxes the Outdoor Elite filter while you are in a party of 2 or more players.",
+                        disabled = function() return not p().skipEliteSolo end,
+                    },
+                    protectQuestLogCap = {
+                        order = 6,
+                        type = "toggle",
+                        name = "Protect 20/25 Quest Log Capacity",
+                        desc = "Prevents weaving extra held quests across guide spans where your Quest Log is near full.",
+                    },
+                    crossZonePenalty = {
+                        order = 7,
+                        type = "toggle",
+                        name = "Terrain / Cross-Zone Wall Penalty",
+                        desc = "Penalizes straight-line shortcuts across zone borders so quests behind mountain ridges aren't misjudged as close.",
                     },
                 },
             },
@@ -199,8 +217,15 @@ function addon:GetOptionsTable()
                     showRXPBadge = {
                         order = 1,
                         type = "toggle",
-                        name = "Show Status Pill on RXP Window",
-                        desc = "Displays a compact clickable badge on the RXP Guide Window when chains are injected or awaiting review.",
+                        name = "Show Mini-Tab on RXP Window",
+                        desc = "Displays a compact pop-out tab on the corner of the RXP Guide Window.",
+                    },
+                    showIdleTab = {
+                        order = 1.5,
+                        type = "toggle",
+                        name = "Keep Subtle Tab Visible When Idle",
+                        desc = "Shows a subtle link icon tab even when 0 chains are active so Dungeon Prep and Stock Preview stay 1 click away.",
+                        disabled = function() return not p().showRXPBadge end,
                     },
                     chatNotifications = {
                         order = 2,
@@ -275,5 +300,7 @@ function addon:OpenSettings()
     end
     if AceConfigDialog then
         AceConfigDialog:Open(addonName)
+    else
+        self:Notify("AceConfigDialog-3.0 not loaded; use /rxpbq to toggle chains or Stock Preview.")
     end
 end

@@ -11,7 +11,8 @@ end
 _G.RXPBestQuest = addon
 
 addon.name = addonName
-addon.version = "1.0.0"
+addon.version = "1.1.0"
+addon.previewStockMode = false
 
 local pairs, ipairs, type, tonumber, tostring = pairs, ipairs, type, tonumber, tostring
 local math_sqrt, math_floor, math_max, math_min = math.sqrt, math.floor, math.max, math.min
@@ -35,8 +36,13 @@ addon.DEFAULTS = {
         minWorthRatio = 0.75,            -- Minimum RewardScore / CostScore ratio
         dungeonBonusMultiplier = 1.65,   -- Extra value multiplier for dungeon quests
         skipEliteSolo = true,            -- Skip Elite outdoor prereqs unless forced
+        autoAllowEliteInGroup = true,    -- Allow outdoor Elite prereqs when in a party of 2+
+        protectQuestLogCap = true,       -- Avoid overflowing the 20/25 Quest Log limit
+        questLogReserve = 1,             -- Free Quest Log slots to keep reserved for main guide
+        crossZonePenalty = true,         -- Penalize straight-line shortcuts across different zones
         preferAuthoredSteps = true,      -- Prefer steps authored in other RXP guides when available
         showRXPBadge = true,             -- Show small status button on RXPFrame
+        showIdleTab = true,              -- Keep subtle mini-tab accessible even when 0 chains woven
         alertImportantSkips = true,      -- Alert when a far/skipped chain forfeits important rewards/follow-ups
         inlineImportantSkipNote = true,  -- Add non-blocking warning note on the affected guide step
         chatAlertImportantSkips = true,  -- Print one-line heads-up in chat when an important chain is skipped
@@ -48,6 +54,7 @@ addon.DEFAULTS = {
         ignoredQuests = {},              -- [questId] = true
         dismissedAlerts = {},            -- [questId] = true
         approvedGuides = {},             -- [guideKey] = { [targetQuestId] = true } (prompt mode)
+        queuedDungeonQuests = {},        -- [dungeonQuestId] = true (Dungeon Prep queue)
     },
 }
 
@@ -115,6 +122,9 @@ function Adapter:InvalidateCache()
     questDataCache = {}
     if addon.PayoffAnalyzer then
         addon.PayoffAnalyzer:ResetCache()
+    end
+    if addon.DungeonPrep then
+        addon.DungeonPrep:ResetCache()
     end
 end
 
@@ -198,6 +208,116 @@ function Adapter:GetPlayerFaction()
         return (select(1, _G.UnitFactionGroup("player"))) or "Alliance"
     end
     return (self.rxp and self.rxp.player and self.rxp.player.faction) or "Alliance"
+end
+
+function Adapter:GetActiveQuestLogCount()
+    if _G.C_QuestLog and type(_G.C_QuestLog.GetNumQuestLogEntries) == "function" then
+        local ok, numShown, numQuests = pcall(_G.C_QuestLog.GetNumQuestLogEntries)
+        if ok and type(numQuests) == "number" then
+            return numQuests
+        end
+        if ok and type(numShown) == "number" and type(_G.C_QuestLog.GetInfo) == "function" then
+            local count = 0
+            for i = 1, numShown do
+                local okInfo, info = pcall(_G.C_QuestLog.GetInfo, i)
+                if okInfo and info and not info.isHeader and not info.isHidden then
+                    count = count + 1
+                end
+            end
+            return count
+        end
+    end
+    if type(_G.GetNumQuestLogEntries) == "function" then
+        local ok, _, numQuests = pcall(_G.GetNumQuestLogEntries)
+        if ok and type(numQuests) == "number" then
+            return numQuests
+        end
+    end
+    return 0
+end
+
+function Adapter:GetMaxQuestLogSlots()
+    if _G.C_QuestLog and type(_G.C_QuestLog.GetMaxNumQuestsCanAccept) == "function" then
+        local ok, maxQ = pcall(_G.C_QuestLog.GetMaxNumQuestsCanAccept)
+        if ok and type(maxQ) == "number" and maxQ > 0 then
+            return maxQ
+        end
+    end
+    if type(_G.MAX_QUESTS) == "number" and _G.MAX_QUESTS > 0 then
+        return _G.MAX_QUESTS
+    end
+    return 20
+end
+
+function Adapter:GetPartySize()
+    if _G.IsInRaid and _G.IsInRaid() then
+        return 1
+    end
+    if _G.IsInGroup and not _G.IsInGroup() then
+        return 1
+    end
+    if type(_G.GetNumSubgroupMembers) == "function" then
+        local ok, n = pcall(_G.GetNumSubgroupMembers)
+        if ok and type(n) == "number" then
+            return 1 + n
+        end
+    end
+    if type(_G.GetNumGroupMembers) == "function" then
+        local ok, n = pcall(_G.GetNumGroupMembers)
+        if ok and type(n) == "number" and n > 1 then
+            return math_min(5, n)
+        end
+    end
+    return 1
+end
+
+function Adapter:IsPartyMemberOnQuest(questId)
+    if not questId or self:GetPartySize() <= 1 then
+        return false
+    end
+    local partyCount = self:GetPartySize() - 1
+    for i = 1, partyCount do
+        local unit = "party" .. i
+        if _G.C_QuestLog and type(_G.C_QuestLog.IsUnitOnQuest) == "function" then
+            local ok, res = pcall(_G.C_QuestLog.IsUnitOnQuest, unit, questId)
+            if ok and res then return true end
+        elseif type(_G.IsUnitOnQuest) == "function" then
+            local ok, res = pcall(_G.IsUnitOnQuest, questId, unit)
+            if ok and res then return true end
+        end
+    end
+    return false
+end
+
+function Adapter:IsDungeonZone(areaId)
+    if not areaId or areaId <= 0 then return false end
+    if self.ZoneDB and type(self.ZoneDB.IsDungeonZone) == "function" then
+        local ok, res = pcall(self.ZoneDB.IsDungeonZone, areaId)
+        if ok then return res and true or false end
+    end
+    return false
+end
+
+function Adapter:GetParentZoneId(areaId)
+    if not areaId or areaId <= 0 then return areaId end
+    if self.ZoneDB and type(self.ZoneDB.GetParentZoneId) == "function" then
+        local ok, res = pcall(self.ZoneDB.GetParentZoneId, self.ZoneDB, areaId)
+        if ok and res then return res end
+    end
+    return areaId
+end
+
+function Adapter:GetDungeonName(areaId)
+    if not areaId or areaId <= 0 then return nil end
+    if self.ZoneDB and type(self.ZoneDB.GetLocalizedDungeonName) == "function" then
+        local ok, name = pcall(self.ZoneDB.GetLocalizedDungeonName, self.ZoneDB, areaId)
+        if ok and name and name ~= "" then return name end
+    end
+    if _G.C_Map and type(_G.C_Map.GetAreaInfo) == "function" then
+        local ok, name = pcall(_G.C_Map.GetAreaInfo, areaId)
+        if ok and name and name ~= "" then return name end
+    end
+    return nil
 end
 
 function Adapter:IsQuestTurnedIn(questId)
@@ -519,6 +639,26 @@ function Adapter:WorldDistance(wx1, wy1, inst1, wx2, wy2, inst2)
     return math_sqrt(dx * dx + dy * dy)
 end
 
+-- Terrain-aware walking distance between two location tables `{ wx, wy, instance, uiMapId }`.
+-- Penalizes cross-zone straight-line shortcuts that cut across mountain ridges / zone walls.
+function Adapter:TravelDistance(p1, p2)
+    if not (p1 and p2) then
+        return 0
+    end
+    local raw = self:WorldDistance(p1.wx, p1.wy, p1.instance, p2.wx, p2.wy, p2.instance)
+    if raw >= 20000 then
+        return raw
+    end
+    local profile = addon.db and addon.db.profile or addon.DEFAULTS.profile
+    if profile.crossZonePenalty ~= false
+        and p1.uiMapId and p2.uiMapId
+        and p1.uiMapId ~= p2.uiMapId
+    then
+        return (raw * 1.35) + 350
+    end
+    return raw
+end
+
 -- Selects the spawn point from a Questie spawnList (`table<AreaId, {x,y}[]>`) closest to `refPoint`
 function Adapter:PickBestSpawn(spawns, refPoint)
     if type(spawns) ~= "table" then return nil end
@@ -533,18 +673,19 @@ function Adapter:PickBestSpawn(spawns, refPoint)
             if type(c) == "table" and c[1] and c[2] and c[1] >= 0 and c[2] >= 0 then
                 local wx, wy, instance = self:ZoneCoordsToWorld(uiMapId, c[1], c[2])
                 if wx and wy then
-                    local dist = refPoint and self:WorldDistance(wx, wy, instance, refPoint.wx, refPoint.wy, refPoint.instance) or 0
+                    local candPoint = {
+                        uiMapId = uiMapId,
+                        areaId = areaId,
+                        x = c[1],
+                        y = c[2],
+                        wx = wx,
+                        wy = wy,
+                        instance = instance,
+                    }
+                    local dist = refPoint and self:TravelDistance(candPoint, refPoint) or 0
                     if dist < bestDist then
                         bestDist = dist
-                        best = {
-                            uiMapId = uiMapId,
-                            areaId = areaId,
-                            x = c[1],
-                            y = c[2],
-                            wx = wx,
-                            wy = wy,
-                            instance = instance,
-                        }
+                        best = candPoint
                     end
                 end
             end
@@ -929,12 +1070,47 @@ function addon:RequestGuideReload()
     end
 end
 
+function addon:ToggleStockPreview(forceState)
+    if forceState ~= nil then
+        self.previewStockMode = forceState and true or false
+    else
+        self.previewStockMode = not self.previewStockMode
+    end
+    self:RequestGuideReload()
+end
+
+function addon:IsDungeonQuestQueued(questId)
+    local char = self.charDb and self.charDb.char
+    return char and char.queuedDungeonQuests and char.queuedDungeonQuests[questId] or false
+end
+
+function addon:SetDungeonQuestQueued(questId, queued)
+    local char = self.charDb and self.charDb.char
+    if not char or not questId then return end
+    char.queuedDungeonQuests = char.queuedDungeonQuests or {}
+    if queued then
+        char.queuedDungeonQuests[questId] = true
+    else
+        char.queuedDungeonQuests[questId] = nil
+    end
+    self:RequestGuideReload()
+end
+
 function addon:HandleSlashCommand(input)
     input = (input or ""):match("^%s*(.-)%s*$"):lower()
     if input == "config" or input == "settings" or input == "options" then
         if self.OpenSettings then
             self:OpenSettings()
         end
+    elseif input == "dungeons" or input == "dungeon" or input == "prep" then
+        if self.ToggleInspector then
+            self:ToggleInspector(true, "dungeons")
+        end
+    elseif input == "stock" or input == "preview" then
+        self:ToggleStockPreview()
+        self:Notify(self.previewStockMode
+            and "Stock Preview enabled (showing unmodified RXP guide)."
+            or "Stock Preview disabled (woven steps active).")
     elseif input == "reload" or input == "refresh" then
         self.Adapter:InvalidateCache()
         self:RequestGuideReload()
@@ -945,9 +1121,11 @@ function addon:HandleSlashCommand(input)
             self.charDb.char.ignoredQuests = {}
             self.charDb.char.dismissedAlerts = {}
             self.charDb.char.approvedGuides = {}
+            self.charDb.char.queuedDungeonQuests = {}
         end
+        self.previewStockMode = false
         self:RequestGuideReload()
-        self:Notify("Cleared per-character Force/Ignore overrides.")
+        self:Notify("Cleared per-character overrides and dungeon prep queue.")
     else
         if self.ToggleInspector then
             self:ToggleInspector()

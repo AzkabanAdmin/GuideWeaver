@@ -32,6 +32,8 @@ local WOVEN_STEP_TITLE = WOVEN_ICON .. " |cff55ddffWoven Step|r"
 local function BuildSubtleStepNote(task, candidate)
     if candidate.isBreadcrumb and candidate.unlocksQuestName then
         return fmt("%s |cff88ccffBreadcrumb for %s|r", WOVEN_ICON, candidate.unlocksQuestName)
+    elseif candidate.isDungeonPrep then
+        return fmt("%s |cffcc88ffDungeon Prep: %s|r", WOVEN_ICON, candidate.targetQuestName)
     elseif candidate.isLookahead and candidate.lookaheadGuideName then
         return fmt("%s |cff88ccffPrep for next guide: %s|r", WOVEN_ICON, candidate.targetQuestName)
     elseif task.questId ~= candidate.targetQuestId then

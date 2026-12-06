@@ -293,10 +293,10 @@ function ChainResolver:ResolvePrereqList(questId, deadlineStep, currentSchedule,
                     local subList = self:ResolvePrereqList(pid, deadlineStep, currentSchedule, refPoint, maxDepth, subVisit, depth + 1)
                     if subList then
                         tinsert(subList, pid)
-                        -- Prefer shorter prerequisite chain and closer starter NPC
+                        -- Prefer shorter prerequisite chain and closer starter NPC (terrain-aware)
                         local starter = Adapter:ResolveStarterInfo(subList[1], refPoint)
                         local dist = (starter and refPoint)
-                            and Adapter:WorldDistance(starter.wx, starter.wy, starter.instance, refPoint.wx, refPoint.wy, refPoint.instance)
+                            and Adapter:TravelDistance(starter, refPoint)
                             or 2000
                         local branchCost = (#subList * 1200) + dist
                         if branchCost < bestScore then
@@ -412,6 +412,32 @@ function ChainResolver:AnalyzeGuide(guide, startStep, stepCoords)
         return (a.firstStep or 1) < (b.firstStep or 1)
     end)
 
+    -- Append any user-queued Dungeon Prep quests (`char.queuedDungeonQuests`) as route-aware lookahead targets
+    local queuedDungeon = addon.charDb and addon.charDb.char and addon.charDb.char.queuedDungeonQuests
+    if type(queuedDungeon) == "table" then
+        for rawDqId, enabled in pairs(queuedDungeon) do
+            local dqid = tonumber(rawDqId)
+            if enabled and dqid and not currentSchedule[dqid] and not lookaheadEntries[dqid] then
+                if Adapter:IsQuestTurnedIn(dqid) then
+                    queuedDungeon[dqid] = nil
+                else
+                    local dqData = Adapter:GetQuestData(dqid)
+                    if dqData then
+                        allScheduledIds[dqid] = true
+                        tinsert(orderedTargets, {
+                            questId = dqid,
+                            isLookahead = true,
+                            isDungeonPrep = true,
+                            chapterOffset = 99,
+                            firstStep = #guide.steps,
+                            guideName = "Dungeon Prep",
+                        })
+                    end
+                end
+            end
+        end
+    end
+
     local candidates = {}
     local globallyPlannedQuests = {} -- Prevent injecting the same prerequisite twice for two follow-ups
 
@@ -493,7 +519,7 @@ function ChainResolver:AnalyzeGuide(guide, startStep, stepCoords)
                             elseif Adapter:IsOnQuest(qid) and not Adapter:IsQuestComplete(qid) and entry.firstTurnin and not entry.firstComplete then
                                 needSelfStages = true
                             end
-                        elseif entry.isLookahead and not entry.firstAccept and not Adapter:IsOnQuest(qid) then
+                        elseif entry.isLookahead and not entry.isDungeonPrep and not entry.firstAccept and not Adapter:IsOnQuest(qid) then
                             needSelfStages = true
                         end
 
@@ -524,13 +550,17 @@ function ChainResolver:AnalyzeGuide(guide, startStep, stepCoords)
                             addRewardQuest(downId)
                         end
 
-                        local isDungeon = qData.isDungeon or false
+                        local isDungeon = qData.isDungeon or entry.isDungeonPrep or false
                         local hasOutdoorElite = false
+                        local partySync = Adapter:IsPartyMemberOnQuest(qid)
                         for _, cid in ipairs(chainQuestIds) do
                             local cq = Adapter:GetQuestData(cid)
                             if cq then
                                 if cq.isDungeon then isDungeon = true end
                                 if cq.isElite and not cq.isDungeon then hasOutdoorElite = true end
+                            end
+                            if not partySync and Adapter:IsPartyMemberOnQuest(cid) then
+                                partySync = true
                             end
                         end
 
@@ -548,10 +578,12 @@ function ChainResolver:AnalyzeGuide(guide, startStep, stepCoords)
                             isOptionalTurnin = entry.isOptionalTurnin or false,
                             isBreadcrumb = false,
                             isLookahead = entry.isLookahead or false,
+                            isDungeonPrep = entry.isDungeonPrep or false,
                             chapterOffset = entry.chapterOffset or 0,
                             lookaheadGuideName = entry.isLookahead and entry.guideName or nil,
                             isDungeon = isDungeon,
                             hasOutdoorElite = hasOutdoorElite,
+                            partySync = partySync or false,
                         })
                     end
 

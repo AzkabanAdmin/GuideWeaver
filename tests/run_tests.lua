@@ -23,6 +23,8 @@ local playerLevel = 25
 local completedQuests = {}
 local activeQuests = {}
 local completeObjectives = {}
+local activeQuestLogCount = 8
+local partySubgroupMembers = 0
 
 _G.GetTime = function() return 1000 end
 _G.UnitLevel = function() return playerLevel end
@@ -30,11 +32,17 @@ _G.UnitXPMax = function() return 28000 end
 _G.UnitFactionGroup = function() return "Alliance" end
 _G.UnitClass = function() return "Warrior", "WARRIOR", 1 end
 _G.InCombatLockdown = function() return false end
+_G.IsInRaid = function() return false end
+_G.IsInGroup = function() return partySubgroupMembers > 0 end
+_G.GetNumSubgroupMembers = function() return partySubgroupMembers end
 
 _G.C_QuestLog = {
     IsQuestFlaggedCompleted = function(id) return completedQuests[id] == true end,
     IsOnQuest = function(id) return activeQuests[id] == true end,
     IsComplete = function(id) return completeObjectives[id] == true end,
+    GetNumQuestLogEntries = function() return activeQuestLogCount + 3, activeQuestLogCount end,
+    GetMaxNumQuestsCanAccept = function() return 20 end,
+    IsUnitOnQuest = function() return false end,
 }
 
 _G.C_Timer = {
@@ -54,6 +62,10 @@ local MOCK_NPCS = {
     [106] = { name = "Kalimdor Hermit", friendly = true, spawns = { [2] = { { 20, 20 } } } },   -- Cross-continent (inst 1)
     [107] = { name = "Next-Chapter Ranger", friendly = true, spawns = { [1] = { { 26, 10 } } } },-- (520, 200, inst 0) right along route!
     [108] = { name = "Far Peaks Dwarf", friendly = true, spawns = { [1] = { { 99, 62 } } } },    -- (1980, 1240, inst 0) ~2050 yd round-trip detour
+    [109] = { name = "Mid-Flight Hermit", friendly = true, spawns = { [1] = { { 150, 10 } } } }, -- (3000, 200, inst 0) sits directly between (200,200) and (6000,200)!
+    [110] = { name = "Departure Innkeeper", friendly = true, spawns = { [1] = { { 11, 10 } } } },-- (220, 200, inst 0) right at departure hub before .hs!
+    [111] = { name = "Loch Modan Mountaineer", friendly = true, spawns = { [3] = { { 30, 10 } } } }, -- Zone 1432 (different zone, inst 0)
+    [112] = { name = "Elite Yeti", friendly = false, spawns = { [1] = { { 25, 10 } } } },
 }
 
 local MOCK_ITEMS = {
@@ -245,6 +257,82 @@ local MOCK_QUESTS = {
         finishedBy = { { 107 } },
         xp = 2500,
     },
+    -- Dungeon Prep test quests (The Deadmines = areaId 1581)
+    [7001] = {
+        name = "Westfall Messenger",
+        requiredLevel = 14,
+        questLevel = 18,
+        startedBy = { { 101 } },
+        finishedBy = { { 101 } },
+        xp = 1450,
+    },
+    [7002] = {
+        name = "The Defias Brotherhood",
+        requiredLevel = 18,
+        questLevel = 22,
+        zoneOrSort = 1581,
+        isDungeon = true,
+        preQuestSingle = { 7001 },
+        startedBy = { { 103 } },
+        finishedBy = { { 103 } },
+        xp = 2600,
+    },
+    -- Teleport-edge trap quest (sits directly on the midpoint of a 5800-yd Hearthstone jump!)
+    [8001] = {
+        name = "Mid-Flight Mirage",
+        requiredLevel = 20,
+        questLevel = 25,
+        startedBy = { { 109 } },
+        finishedBy = { { 109 } },
+        xp = 1800,
+    },
+    [8002] = {
+        name = "Stormwind Report",
+        requiredLevel = 20,
+        questLevel = 25,
+        preQuestSingle = { 8001 },
+        startedBy = { { 109 } },
+        finishedBy = { { 109 } },
+        xp = 1900,
+    },
+    -- Pre-Hearth quick errand right at departure hub (11,10)
+    [8003] = {
+        name = "Innkeeper's Parcel",
+        requiredLevel = 20,
+        questLevel = 25,
+        startedBy = { { 110 } },
+        finishedBy = { { 110 } },
+        xp = 1850,
+    },
+    [8004] = {
+        name = "Parcel Receipt",
+        requiredLevel = 20,
+        questLevel = 25,
+        preQuestSingle = { 8003 },
+        startedBy = { { 103 } },
+        finishedBy = { { 103 } },
+        xp = 1900,
+    },
+    -- Outdoor Elite prerequisite quest (skipped solo, allowed in party!)
+    [8501] = {
+        name = "Slay the Wendigo King",
+        requiredLevel = 20,
+        questLevel = 26,
+        isElite = true,
+        startedBy = { { 101 } },
+        objectives = { { { 112, "Wendigo King slain", 1 } } },
+        finishedBy = { { 101 } },
+        xp = 2300,
+    },
+    [8502] = {
+        name = "Trophy of the King",
+        requiredLevel = 20,
+        questLevel = 26,
+        preQuestSingle = { 8501 },
+        startedBy = { { 103 } },
+        finishedBy = { { 103 } },
+        xp = 2400,
+    },
 }
 
 -- Mock RXP Addon
@@ -302,6 +390,10 @@ function mockRxp.ParseLine(line, step)
         table.insert(step.elements, { tag = "target", textOnly = true, step = step })
     elseif line:match("^%.mob%s+") then
         table.insert(step.elements, { tag = "mob", textOnly = true, step = step })
+    elseif line:match("^%.hs%s*") then
+        table.insert(step.elements, { tag = "hs", text = "Hearth", step = step })
+    elseif line:match("^%.fly%s*") then
+        table.insert(step.elements, { tag = "fly", text = "Fly", step = step })
     end
 end
 
@@ -361,6 +453,9 @@ _G.QuestieLoader = {
                 IsDungeonQuest = function(qid)
                     return MOCK_QUESTS[qid] and MOCK_QUESTS[qid].isDungeon or false
                 end,
+                IsEliteQuest = function(qid)
+                    return MOCK_QUESTS[qid] and MOCK_QUESTS[qid].isElite or false
+                end,
                 GetNPC = function(_, npcId) return MOCK_NPCS[npcId] end,
                 GetObject = function() return nil end,
                 GetItem = function(_, iid) return MOCK_ITEMS[iid] end,
@@ -370,6 +465,17 @@ _G.QuestieLoader = {
                 GetUiMapIdByAreaId = function(_, areaId)
                     if areaId == 1 then return 1426 end
                     if areaId == 2 then return 1414 end
+                    if areaId == 3 then return 1432 end
+                    return nil
+                end,
+                IsDungeonZone = function(areaId)
+                    return areaId == 1581
+                end,
+                GetParentZoneId = function(_, areaId)
+                    return areaId
+                end,
+                GetLocalizedDungeonName = function(_, areaId)
+                    if areaId == 1581 then return "The Deadmines" end
                     return nil
                 end,
             }
@@ -422,6 +528,7 @@ local addonFiles = {
     "GuideStepIndex.lua",
     "PayoffAnalyzer.lua",
     "ChainResolver.lua",
+    "DungeonPrep.lua",
     "WorthEvaluator.lua",
     "RoutePlanner.lua",
     "StepSynthesizer.lua",
@@ -710,6 +817,189 @@ RunTest("Woven steps carry chain-link badge in step.title and step-list visible 
         end
     end
     assert(checkedWoven, "Expected to inspect woven 1001 step")
+end)
+
+RunTest("Teleport / Hearthstone Edge Guard rejects midpoint quests under `.hs` line while allowing pre-hearth hub quests", function()
+    local hsGuide = {
+        key = "Forever||HS Test",
+        group = "Forever",
+        name = "HS Test",
+        steps = {
+            MakeStep(301, { ".goto 1426,10,10", ">>Finish up at Kharanos" }),
+            MakeStep(302, { ".hs >> Hearth to Stormwind" }),
+            MakeStep(303, {
+                ".goto 1426,300,10",
+                ".accept 8002 >> Accept Stormwind Report",
+                ".accept 8004 >> Accept Parcel Receipt",
+            }),
+        },
+    }
+    local hsRes = mockRxp.ProcessGuideTable(hsGuide)
+    local candMid, candHub
+    for _, c in ipairs(BQ.lastReport.candidates) do
+        if c.targetQuestId == 8002 then candMid = c end
+        if c.targetQuestId == 8004 then candHub = c end
+    end
+    assert(candMid and not candMid.inject and candMid.detourYards > 2500,
+        "Mid-flight quest 8001 under .hs line must NOT get fake 0-yd detour! Got detour=" .. tostring(candMid and candMid.detourYards))
+    assert(candHub and candHub.inject and candHub.detourYards <= 50,
+        "Pre-hearth departure hub quest 8003 should be woven cleanly before .hs! Got detour=" .. tostring(candHub and candHub.detourYards))
+    assert(#hsRes.steps > #hsGuide.steps, "Expected pre-hearth quest steps injected")
+end)
+
+RunTest("Cross-Zone Terrain Wall Penalty adds ridge/border cost across different uiMapId zones", function()
+    local pZoneA = { wx = 400, wy = 200, instance = 0, uiMapId = 1426 }
+    local pSameZone = { wx = 600, wy = 200, instance = 0, uiMapId = 1426 }
+    local pOtherZone = { wx = 600, wy = 200, instance = 0, uiMapId = 1432 }
+    local dSame = BQ.Adapter:TravelDistance(pZoneA, pSameZone)
+    local dCross = BQ.Adapter:TravelDistance(pZoneA, pOtherZone)
+    assert(math.abs(dSame - 200) < 1, "Same-zone distance should be 200 yds")
+    assert(dCross > 600, "Cross-zone 200-yd Euclidean shortcut must incur terrain wall penalty, got " .. tostring(dCross))
+end)
+
+RunTest("Quest Log Capacity Guard prevents weaving held chains when Quest Log is at 19/20", function()
+    activeQuestLogCount = 19
+    local fullRes = mockRxp.ProcessGuideTable(testGuide)
+    activeQuestLogCount = 8
+    assert(#fullRes.steps == #testGuide.steps, "At 19/20 quests (with 1 reserve), auto-weaving must hold off so main guide never overflows")
+    local sawBlocked = false
+    for _, c in ipairs(BQ.lastReport.candidates) do
+        if c.questLogBlocked and c.reason:find("Quest Log near cap") then
+            sawBlocked = true
+        end
+    end
+    assert(sawBlocked, "Expected candidate flagged with Quest Log near cap")
+end)
+
+RunTest("Party Sync Awareness skips outdoor Elite solo but weaves automatically when in a party of 2+", function()
+    local eliteGuide = {
+        key = "Forever||Elite Test",
+        group = "Forever",
+        name = "Elite Test",
+        steps = {
+            MakeStep(401, { ".goto 1426,10,10", ">>Start in Kharanos" }),
+            MakeStep(402, { ".goto 1426,25,10", ">>Pass Yeti Cave" }),
+            MakeStep(403, { ".goto 1426,10,10", ">>Back to Kharanos" }),
+            MakeStep(404, { ".goto 1426,50,10", ".accept 8502 >> Accept Trophy of the King" }),
+        },
+    }
+    BQ.Adapter:InvalidateCache()
+    partySubgroupMembers = 0
+    local soloRes = mockRxp.ProcessGuideTable(eliteGuide)
+    assert(#soloRes.steps == #eliteGuide.steps, "Outdoor Elite prerequisite 8501 should be skipped when solo")
+
+    partySubgroupMembers = 1 -- Party of 2!
+    local partyRes = mockRxp.ProcessGuideTable(eliteGuide)
+    partySubgroupMembers = 0
+    assert(#partyRes.steps > #eliteGuide.steps, "Outdoor Elite prerequisite 8501 should weave automatically in a party of 2+")
+end)
+
+RunTest("1-Click Stock Preview toggles cleanly between 100% stock RXP steps and woven steps", function()
+    mockRxp.currentGuide = mockRxp.ProcessGuideTable(testGuide)
+    local wovenCount = #mockRxp.currentGuide.steps
+    assert(wovenCount > #testGuide.steps, "Expected woven steps active before Stock Preview")
+
+    BQ:ToggleStockPreview(true)
+    assert(#mockRxp.currentGuide.steps == #testGuide.steps, "Stock Preview must restore 100% unmodified RXP steps")
+    assert((BQ.lastReport.previewHeldCount or 0) > 0, "Expected previewHeldCount > 0 in Stock Preview")
+
+    BQ:ToggleStockPreview(false)
+    assert(#mockRxp.currentGuide.steps == wovenCount, "Disabling Stock Preview must seamlessly restore woven steps")
+end)
+
+RunTest("DungeonPrep discovers Deadmines (1581), detects missing outdoor pre-chain 7001 -> 7002, and auto-weaves when queued", function()
+    BQ.DungeonPrep:ResetCache()
+    local dungeons = BQ.DungeonPrep:GetDungeons()
+    assert(#dungeons >= 1 and dungeons[1].id == 1581, "Expected The Deadmines (1581) in DungeonPrep catalog")
+
+    local eval = BQ.DungeonPrep:EvaluateDungeon(1581)
+    assert(eval and eval.needsChainCount == 1, "Expected 1 dungeon quest needing outdoor pre-chain (7002)")
+    assert(eval.entries[1].prereqIds[1] == 7001, "Expected missing outdoor prereq 7001 identified")
+
+    local queued = BQ.DungeonPrep:QueueAllMissingForDungeon(1581)
+    assert(queued == 1 and BQ.DungeonPrep:GetTotalQueuedCount() == 1, "Expected 7002 queued for Dungeon Prep")
+
+    local prepRes = mockRxp.ProcessGuideTable(testGuide)
+    local wove7001 = false
+    for _, st in ipairs(prepRes.steps) do
+        if st.rxpbq and st.rxpbq.questId == 7001 then
+            wove7001 = true
+        end
+    end
+    assert(wove7001, "Expected queued Deadmines pre-quest 7001 to weave automatically when passing Kharanos")
+    BQ.DungeonPrep:ClearQueueForDungeon(1581)
+end)
+
+RunTest("Minimal UI corner tab, pop-out side drawer (Guide & Dungeons tabs), and Quick Menu render cleanly without AceGUI", function()
+    local function NewMockFrame()
+        local f = { shown = true, width = 100, height = 280, scripts = {} }
+        function f:SetSize(w, h) self.width, self.height = w, h end
+        function f:SetWidth(w) self.width = w end
+        function f:SetHeight(h) self.height = h end
+        function f:GetHeight() return self.height end
+        function f:GetRight() return 400 end
+        function f:SetFrameStrata() end
+        function f:SetFrameLevel() end
+        function f:RegisterForClicks() end
+        function f:SetBackdrop() end
+        function f:SetBackdropColor() end
+        function f:SetBackdropBorderColor() end
+        function f:SetPoint() end
+        function f:ClearAllPoints() end
+        function f:SetParent() end
+        function f:SetAlpha() end
+        function f:EnableMouse() end
+        function f:SetClampedToScreen() end
+        function f:SetScrollChild() end
+        function f:Show() self.shown = true end
+        function f:Hide() self.shown = false end
+        function f:IsShown() return self.shown end
+        function f:SetScript(ev, fn) self.scripts[ev] = fn end
+        function f:CreateTexture()
+            local t = {}
+            function t:SetColorTexture() end
+            function t:SetHeight() end
+            function t:SetPoint() end
+            return t
+        end
+        function f:CreateFontString()
+            local fs = { txt = "", shown = true }
+            function fs:SetPoint() end
+            function fs:ClearAllPoints() end
+            function fs:SetWidth() end
+            function fs:SetJustifyH() end
+            function fs:SetWordWrap() end
+            function fs:SetText(s) self.txt = tostring(s or "") end
+            function fs:GetStringWidth() return #self.txt * 5 end
+            function fs:Show() self.shown = true end
+            function fs:Hide() self.shown = false end
+            function fs:IsShown() return self.shown end
+            return fs
+        end
+        return f
+    end
+
+    _G.UIParent = NewMockFrame()
+    _G.UISpecialFrames = {}
+    _G.GetScreenWidth = function() return 1920 end
+    _G.BackdropTemplateMixin = true
+    _G.CreateFrame = function() return NewMockFrame() end
+    mockRxp.RXPFrame = NewMockFrame()
+
+    BQ:InitializeUI()
+    mockRxp.currentGuide = mockRxp.ProcessGuideTable(testGuide)
+    BQ:RefreshUI()
+    assert(BQ.badgeFrame and BQ.badgeFrame:IsShown(), "Expected minimal corner tab shown on RXP window")
+
+    BQ:ToggleInspector(true, "guide")
+    assert(BQ.drawerFrame and BQ.drawerFrame:IsShown(), "Expected slim pop-out side drawer shown on Guide tab")
+    assert(#BQ.drawerFrame.rows > 0, "Expected candidate rows rendered in Guide drawer")
+
+    BQ:ToggleInspector(true, "dungeons")
+    assert(BQ.activeDrawerTab == "dungeons", "Expected drawer switched to Dungeons tab")
+
+    BQ:ShowQuickMenu(BQ.badgeFrame)
+    assert(BQ.quickMenu and BQ.quickMenu:IsShown(), "Expected right-click Quick Menu shown")
 end)
 
 print(string.format("\nALL %d TEST SUITES PASSED SUCCESSFULLY!", passed))

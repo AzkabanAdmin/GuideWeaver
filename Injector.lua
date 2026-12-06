@@ -129,19 +129,22 @@ function Injector:ProcessRuntimeGuide(processedGuide)
     local rxp = addon.Adapter.rxp
     local startStep = ResolveActiveStepIndex(rxp, processedGuide)
     local stepCoords = addon.RoutePlanner:BuildStepCoordinateMap(processedGuide)
+    local logProfile = addon.RoutePlanner:BuildQuestLogProfile(processedGuide, startStep)
     local candidates = addon.ChainResolver:AnalyzeGuide(processedGuide, startStep, stepCoords)
+    local isStockPreview = addon.previewStockMode and true or false
 
     -- Bucket approved steps by insertion slot `1 .. #steps + 1`
     local slotInsertions = {}
     local injectedCount = 0
     local injectedStepCount = 0
+    local previewHeldCount = 0
     local pendingCount = 0
     local importantSkipCount = 0
     local skippedCount = 0
     local guideKey = processedGuide.key or ((processedGuide.group or "") .. "|" .. (processedGuide.name or ""))
 
     for _, cand in ipairs(candidates) do
-        addon.RoutePlanner:PlanChain(cand, processedGuide, startStep, stepCoords)
+        addon.RoutePlanner:PlanChain(cand, processedGuide, startStep, stepCoords, logProfile)
         addon.WorthEvaluator:Evaluate(cand)
 
         if cand.inject then
@@ -152,6 +155,10 @@ function Injector:ProcessRuntimeGuide(processedGuide)
                 cand.decision = "PENDING_PROMPT"
                 cand.inject = false
                 pendingCount = pendingCount + 1
+            elseif isStockPreview then
+                cand.previewSuppressed = true
+                cand.inject = false
+                previewHeldCount = previewHeldCount + 1
             else
                 local chainStepTotal = 0
                 local firstInsertedSlot = nil
@@ -172,11 +179,12 @@ function Injector:ProcessRuntimeGuide(processedGuide)
                 cand.firstSlot = firstInsertedSlot
                 if chainStepTotal > 0 then
                     injectedCount = injectedCount + 1
+                    addon.RoutePlanner:CommitQuestLogLoad(cand, logProfile)
                 end
             end
         elseif cand.decision == "RECOMMENDED_SKIP" then
             importantSkipCount = importantSkipCount + 1
-            if profile.inlineImportantSkipNote ~= false and not cand.isLookahead and cand.alertNote then
+            if not isStockPreview and profile.inlineImportantSkipNote ~= false and not cand.isLookahead and cand.alertNote then
                 local stepIdx = math_max(1, math_min(cand.deadlineStep or #processedGuide.steps, #processedGuide.steps))
                 AppendInlineAlertToStep(rxp, processedGuide, processedGuide.steps[stepIdx], cand.alertNote)
             end
@@ -214,9 +222,14 @@ function Injector:ProcessRuntimeGuide(processedGuide)
         candidates = candidates,
         injectedCount = injectedCount,
         injectedStepCount = injectedStepCount,
+        previewHeldCount = previewHeldCount,
+        isStockPreview = isStockPreview,
         pendingCount = pendingCount,
         importantSkipCount = importantSkipCount,
         skippedCount = skippedCount,
+        questLogCount = logProfile and logProfile.baseCount or 0,
+        questLogPeak = logProfile and logProfile.peakLoad or 0,
+        questLogMax = logProfile and logProfile.maxSlots or 20,
     }
 
     -- One-line chat heads-up when an important chain is skipped due to distance (once per guide switch)

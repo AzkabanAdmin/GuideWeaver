@@ -17,6 +17,13 @@ local WorthEvaluator = {}
 addon.WorthEvaluator = WorthEvaluator
 
 local function MarkSkippedOrAlert(candidate, profile, baseReason)
+    if candidate.isDungeonPrep then
+        candidate.decision = "SKIPPED"
+        candidate.isImportantSkip = false
+        candidate.inject = false
+        candidate.reason = fmt("Queued for Dungeon Prep (%s — waiting until route passes nearby)", baseReason)
+        return candidate
+    end
     local payoff = candidate.payoff
     if profile.alertImportantSkips ~= false
         and payoff
@@ -86,6 +93,9 @@ function WorthEvaluator:Evaluate(candidate)
     if candidate.isDungeon then
         rewardEquiv = rewardEquiv * (tonumber(profile.dungeonBonusMultiplier) or 1.65)
     end
+    if candidate.partySync then
+        rewardEquiv = rewardEquiv * 1.25
+    end
 
     -- Estimate effort in "quest-equivalents":
     local travelCost = detourYards / 900
@@ -126,9 +136,21 @@ function WorthEvaluator:Evaluate(candidate)
         return MarkSkippedOrAlert(candidate, profile, "other continent / unreachable zone")
     end
 
-    -- 3. Outdoor Elite filter (alerts if chain ahead is important!)
+    -- 2.5 Quest Log Capacity Guard (prevents overflowing 20/25 Quest Log mid-guide!)
+    if candidate.questLogBlocked then
+        local capStr = fmt("Quest Log near cap (%d/%d)", candidate.projectedQuestLog or 20, candidate.maxQuestLogSlots or 20)
+        return MarkSkippedOrAlert(candidate, profile, capStr)
+    end
+
+    -- 3. Outdoor Elite filter (auto-relaxes when in a party of 2+ if enabled!)
+    local partySize = Adapter:GetPartySize()
+    local allowEliteForParty = (partySize >= 2) and (profile.autoAllowEliteInGroup ~= false)
     if candidate.hasOutdoorElite and profile.skipEliteSolo then
-        return MarkSkippedOrAlert(candidate, profile, "Outdoor Elite prerequisite")
+        if allowEliteForParty then
+            candidate.groupAssistedElite = true
+        else
+            return MarkSkippedOrAlert(candidate, profile, "Outdoor Elite prerequisite")
+        end
     end
 
     -- 4. Breadcrumb rules
@@ -154,8 +176,8 @@ function WorthEvaluator:Evaluate(candidate)
         end
     end
 
-    -- 5. Lookahead proximity cap (wait until next guide if far; don't spam alerts for next guide yet)
-    if candidate.isLookahead then
+    -- 5. Lookahead proximity cap (Dungeon Prep uses full dungeon detour range so passing through the zone triggers it!)
+    if candidate.isLookahead and not candidate.isDungeonPrep then
         local lookaheadLimit = math_min(650, (tonumber(profile.maxDetourYards) or 1800) * 0.5)
         if detourYards > lookaheadLimit then
             candidate.decision = "SKIPPED"
@@ -194,6 +216,11 @@ function WorthEvaluator:Evaluate(candidate)
     candidate.isImportantSkip = false
     candidate.inject = true
     local payoffSuffix = (payoff and payoff.summaryText) and (" • " .. payoff.summaryText) or ""
+    if candidate.groupAssistedElite then
+        payoffSuffix = " • Party Elite OK" .. payoffSuffix
+    elseif candidate.partySync then
+        payoffSuffix = " • Party Sync" .. payoffSuffix
+    end
     if detourYards <= 120 then
         candidate.reason = fmt("Right on route (+%d XP, +%d yd)%s", totalXP, math_floor(detourYards), payoffSuffix)
     else
