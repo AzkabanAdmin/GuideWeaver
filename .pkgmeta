@@ -1,4 +1,4 @@
-package-as: RXPBestQuest
+package-as: GuideWeaver
 
 enable-nolib-creation: no
 
@@ -8,5 +8,6 @@ ignore:
   - LICENSE
   - .gitignore
   - .github
+  - branding
   - scripts
   - tests

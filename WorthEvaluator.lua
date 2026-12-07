@@ -36,7 +36,7 @@ local function MarkSkippedOrAlert(candidate, profile, baseReason)
         local missedDesc = payoff.summaryText or fmt("+%d total chain XP", payoff.fullChainXP or candidate.totalXP or 0)
         candidate.reason = fmt("Recommended skip (%s) — skipping also skips: %s", baseReason, missedDesc)
         candidate.alertNote = fmt(
-            "|cffffaa33[Important Chain Far — Recommended Skip]|r Skipping |cffffd100%s|r (%s) also skips: %s (Est. +%d chain XP). Use |cff00ccff/rxpbq|r to Force Inject.",
+            "|cffffaa33[Important Chain Far — Recommended Skip]|r Skipping |cffffd100%s|r (%s) also skips: %s (Est. +%d chain XP). Use |cff00ccff/gw|r to Force Inject.",
             tostring(candidate.targetQuestName),
             baseReason,
             missedDesc,
@@ -73,12 +73,26 @@ function WorthEvaluator:Evaluate(candidate)
 
     local detourYards = candidate.detourYards or 0
     local numCompleteTasks = 0
+    local hasRngWorldDropStarter = false
+    local hasItemGrindStarter = false
+    local hasBagItemStarter = false
     for _, t in ipairs(candidate.tasks or {}) do
         if t.stage == "complete" then
             numCompleteTasks = numCompleteTasks + 1
+        elseif t.stage == "accept" and t.loc then
+            if t.loc.kind == "item_in_bags" then
+                hasBagItemStarter = true
+            elseif t.loc.kind == "item" then
+                if t.loc.isWorldDropStarter then
+                    hasRngWorldDropStarter = true
+                else
+                    hasItemGrindStarter = true
+                end
+            end
         end
     end
     candidate.numCompleteTasks = numCompleteTasks
+    candidate.hasBagItemStarter = hasBagItemStarter
 
     -- Normalize XP + end-of-chain payoff against a standard single yellow quest at player's level
     local playerLevel = Adapter:GetPlayerLevel()
@@ -90,16 +104,22 @@ function WorthEvaluator:Evaluate(candidate)
     -- Discount future chain XP slightly (0.55x) since those future quests still take future play time,
     -- while crediting notable item/spell/bag rewards directly!
     local rewardEquiv = ((totalXP + (extraFutureXP * 0.55)) / refQuestXP) + rewardBonusEquiv
-    if candidate.isDungeon then
+    if candidate.isClassQuest then
+        rewardEquiv = rewardEquiv * (tonumber(profile.classQuestBonusMultiplier) or 1.85)
+    elseif candidate.isDungeon then
         rewardEquiv = rewardEquiv * (tonumber(profile.dungeonBonusMultiplier) or 1.65)
     end
     if candidate.partySync then
         rewardEquiv = rewardEquiv * 1.25
     end
+    if hasBagItemStarter then
+        rewardEquiv = rewardEquiv + 0.35
+    end
 
     -- Estimate effort in "quest-equivalents":
     local travelCost = detourYards / 900
-    local actionCost = (numCompleteTasks * 0.45) + ((#candidate.tasks - numCompleteTasks) * 0.08)
+    local rngDropCost = (hasRngWorldDropStarter and 2.2 or (hasItemGrindStarter and 0.55 or 0))
+    local actionCost = (numCompleteTasks * 0.45) + ((#candidate.tasks - numCompleteTasks) * 0.08) + rngDropCost
     local totalCost = math_max(0.25, travelCost + actionCost)
     local worthRatio = rewardEquiv / totalCost
 
@@ -134,6 +154,11 @@ function WorthEvaluator:Evaluate(candidate)
     -- 2. Unreachable / cross-continent guard (alerts if chain ahead is important!)
     if detourYards >= 20000 then
         return MarkSkippedOrAlert(candidate, profile, "other continent / unreachable zone")
+    end
+
+    -- 2.2 Unowned RNG World-Drop Starter Guard (don't send player to grind 2% zone drops!)
+    if hasRngWorldDropStarter and profile.penalizeRngDropStarters ~= false then
+        return MarkSkippedOrAlert(candidate, profile, "RNG world-drop starter not in bags yet")
     end
 
     -- 2.5 Quest Log Capacity Guard (prevents overflowing 20/25 Quest Log mid-guide!)
@@ -197,7 +222,9 @@ function WorthEvaluator:Evaluate(candidate)
 
     -- 7. Max detour distance cap (expanded by 1.35x for high-payoff chains, 1.65x for Dungeon chains)
     local maxDetour = tonumber(profile.maxDetourYards) or 1800
-    if candidate.isDungeon then
+    if candidate.isClassQuest then
+        maxDetour = maxDetour * (tonumber(profile.classQuestBonusMultiplier) or 1.85)
+    elseif candidate.isDungeon then
         maxDetour = maxDetour * (tonumber(profile.dungeonBonusMultiplier) or 1.65)
     elseif payoff and payoff.isImportant then
         maxDetour = maxDetour * 1.35

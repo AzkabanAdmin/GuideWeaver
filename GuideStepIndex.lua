@@ -261,6 +261,27 @@ function GuideStepIndex:EnsureIndexedForQuest(questId, activeGroup)
         end
     end
 
+    -- 4. Fallback: check other Forever/RestedXP leveling groups (e.g. Skyborne V2 when running Dungeon Guide pack)
+    if type(self.cache[questId]) ~= "table" and not self.crossGroupsScanned and type(rxp.guides) == "table" and type(rxp.FetchGuide) == "function" then
+        self.crossGroupsScanned = true
+        local fetchedOther = 0
+        for _, g in pairs(rxp.guides) do
+            if type(g) == "table" and g.group ~= activeGroup and not g.steps then
+                local gName = tostring(g.name or "")
+                if gName:find("Skyborne") or gName:find("Zephras") or (g.group and tostring(g.group):find("Forever Guide")) then
+                    local ok, fetched = pcall(rxp.FetchGuide, rxp, g)
+                    if ok and fetched and fetched.steps then
+                        self:IndexSingleGuide(fetched)
+                    end
+                    fetchedOther = fetchedOther + 1
+                    if fetchedOther >= 12 then
+                        break
+                    end
+                end
+            end
+        end
+    end
+
     return type(self.cache[questId]) == "table" and self.cache[questId] or nil
 end
 

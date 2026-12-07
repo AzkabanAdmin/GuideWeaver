@@ -1,0 +1,26 @@
+## Interface: 16001, 11508, 11509, 20505, 20506, 38002, 40402, 50504
+## Title: GuideWeaver |cff00ccff(for RestedXP & Questie)|r
+## Notes: Smart prerequisite weaver, Outleveled Chapter Bridge, Class Power-Spike excursions, and Dungeon Prep sidecar for RestedXP Guides.
+## Author: Jaxte
+## Version: 1.3.0
+## IconTexture: Interface\AddOns\GuideWeaver\Media\icon.png
+## Category: Quests
+## Dependencies: Questie
+## OptionalDeps: RXPGuides, RXPReloaded Vanilla, QuestieDB, ZygorGuidesViewerClassic, ZygorGuidesViewerClassicTBCAnniv
+## SavedVariables: GuideWeaverDB
+## SavedVariablesPerCharacter: GuideWeaverCharDB
+## DefaultState: enabled
+
+Core.lua
+Settings.lua
+GuideStepIndex.lua
+PayoffAnalyzer.lua
+ChainResolver.lua
+DungeonPrep.lua
+ExcursionManager.lua
+ChapterBridge.lua
+WorthEvaluator.lua
+RoutePlanner.lua
+StepSynthesizer.lua
+Injector.lua
+UI.lua

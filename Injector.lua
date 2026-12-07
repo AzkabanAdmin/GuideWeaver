@@ -18,6 +18,18 @@ addon.Injector = Injector
 addon.lastReport = nil
 local lastAlertedGuideKey = nil
 
+local function StepContainsQuest(step, qid)
+    if not (step and step.rxpbq and qid) then return false end
+    if step.rxpbq.questId == qid then return true end
+    if type(step.rxpbq.mergedQuestIds) == "table" then
+        for _, id in ipairs(step.rxpbq.mergedQuestIds) do
+            if id == qid then return true end
+        end
+    end
+    return false
+end
+addon.StepContainsQuest = StepContainsQuest
+
 local function ResolveActiveStepIndex(rxp, guide)
     if not rxp or type(rxp.GetGuideProgress) ~= "function" then
         return 1
@@ -130,22 +142,96 @@ function Injector:ProcessRuntimeGuide(processedGuide)
     local startStep = ResolveActiveStepIndex(rxp, processedGuide)
     local stepCoords = addon.RoutePlanner:BuildStepCoordinateMap(processedGuide)
     local logProfile = addon.RoutePlanner:BuildQuestLogProfile(processedGuide, startStep)
-    local candidates = addon.ChainResolver:AnalyzeGuide(processedGuide, startStep, stepCoords)
     local isStockPreview = addon.previewStockMode and true or false
+    local guideKey = processedGuide.key or ((processedGuide.group or "") .. "|" .. (processedGuide.name or ""))
+
+    -- 0A. Active Interim Chapter Bridge Mode ("Move On Cleanly" route)
+    if not isStockPreview and addon.ChapterBridge and addon.ChapterBridge:GetActiveBridge() then
+        local okBr, bridgeStepsList, firstBridgeIdx = addon:SafeCall(
+            "BuildBridgeGuideSteps",
+            addon.ChapterBridge.BuildBridgeGuideSteps,
+            addon.ChapterBridge,
+            processedGuide,
+            startStep,
+            stepCoords
+        )
+        if okBr and type(bridgeStepsList) == "table" and #bridgeStepsList > 0 then
+            processedGuide.steps = bridgeStepsList
+            addon.lastReport = {
+                guideKey = guideKey,
+                guideName = processedGuide.displayname or processedGuide.name,
+                candidates = {},
+                injectedCount = 0,
+                injectedStepCount = 0,
+                activeBridge = addon.ChapterBridge:GetActiveBridge(),
+                isStockPreview = false,
+                pendingCount = 0,
+                importantSkipCount = 0,
+                skippedCount = 0,
+                questLogCount = logProfile and logProfile.baseCount or 0,
+                questLogPeak = logProfile and logProfile.baseCount or 0,
+                questLogMax = logProfile and logProfile.maxSlots or 20,
+            }
+            if addon.ChapterBridge.jumpToBridgeStart and firstBridgeIdx and type(rxp.SetStep) == "function" then
+                addon.ChapterBridge.jumpToBridgeStart = nil
+                local jumpIdx = firstBridgeIdx
+                if _G.C_Timer and _G.C_Timer.After then
+                    _G.C_Timer.After(0.02, function() pcall(rxp.SetStep, jumpIdx) end)
+                else
+                    pcall(rxp.SetStep, jumpIdx)
+                end
+            end
+            if addon.RefreshUI then
+                addon:SafeCall("RefreshUI", addon.RefreshUI, addon)
+            end
+            return processedGuide
+        end
+    end
 
     -- Bucket approved steps by insertion slot `1 .. #steps + 1`
     local slotInsertions = {}
+    local excursionQuestSet = {}
+    local excursionStepCount = 0
+
+    -- 0. Splice active Power-Spike Excursion (`Go Now ↩`) + Optimal Return if running!
+    if not isStockPreview and addon.ExcursionManager then
+        local okExc, excSlot, excSteps = addon:SafeCall(
+            "BuildActiveExcursionSteps",
+            addon.ExcursionManager.BuildActiveExcursionSteps,
+            addon.ExcursionManager,
+            processedGuide,
+            startStep,
+            stepCoords
+        )
+        if okExc and excSlot and type(excSteps) == "table" and #excSteps > 0 then
+            slotInsertions[excSlot] = slotInsertions[excSlot] or {}
+            for _, st in ipairs(excSteps) do
+                tinsert(slotInsertions[excSlot], st)
+                excursionStepCount = excursionStepCount + 1
+                if st.rxpbq and st.rxpbq.questId then
+                    excursionQuestSet[st.rxpbq.questId] = true
+                end
+            end
+        end
+    end
+
+    local candidates = addon.ChainResolver:AnalyzeGuide(processedGuide, startStep, stepCoords)
     local injectedCount = 0
     local injectedStepCount = 0
     local previewHeldCount = 0
     local pendingCount = 0
     local importantSkipCount = 0
     local skippedCount = 0
-    local guideKey = processedGuide.key or ((processedGuide.group or "") .. "|" .. (processedGuide.name or ""))
 
     for _, cand in ipairs(candidates) do
-        addon.RoutePlanner:PlanChain(cand, processedGuide, startStep, stepCoords, logProfile)
-        addon.WorthEvaluator:Evaluate(cand)
+        if excursionQuestSet[cand.targetQuestId] then
+            cand.decision = "FORCED"
+            cand.inject = false
+            cand.reason = "Active in current Excursion"
+        else
+            addon.RoutePlanner:PlanChain(cand, processedGuide, startStep, stepCoords, logProfile)
+            addon.WorthEvaluator:Evaluate(cand)
+        end
 
         if cand.inject then
             if profile.injectionMode == "prompt"
@@ -193,27 +279,94 @@ function Injector:ProcessRuntimeGuide(processedGuide)
         end
     end
 
-    -- Rebuild `processedGuide.steps` in a single linear pass if any steps were injected
-    if injectedStepCount > 0 then
+    -- Consolidate same-hub `accept`/`turnin` steps per slot and rebuild `processedGuide.steps`
+    if injectedStepCount > 0 or excursionStepCount > 0 then
         local origSteps = processedGuide.steps
         local origLen = #origSteps
         local mergedSteps = {}
+        local actualWovenSteps = 0
 
-        for s = 1, origLen do
+        for s = 1, origLen + 1 do
             if slotInsertions[s] then
+                slotInsertions[s] = addon.StepSynthesizer:MergeSameHubSteps(slotInsertions[s])
                 for _, injStep in ipairs(slotInsertions[s]) do
                     tinsert(mergedSteps, injStep)
+                    if not injStep.rxpbqExcursion then
+                        actualWovenSteps = actualWovenSteps + 1
+                    end
                 end
             end
-            tinsert(mergedSteps, origSteps[s])
-        end
-        if slotInsertions[origLen + 1] then
-            for _, injStep in ipairs(slotInsertions[origLen + 1]) do
-                tinsert(mergedSteps, injStep)
+            if s <= origLen then
+                tinsert(mergedSteps, origSteps[s])
             end
         end
 
+        injectedStepCount = actualWovenSteps
         processedGuide.steps = mergedSteps
+    end
+
+    -- Check for newly available Class Quest / Power-Spike milestone prompt
+    if addon.ExcursionManager then
+        local leveledTo = addon.lastLevelUpLevel
+        addon.lastLevelUpLevel = nil
+        local currentSched = addon.ChainResolver:BuildGuideQuestSchedule(processedGuide, startStep, false, 0)
+        addon:SafeCall(
+            "CheckForMilestonePrompt",
+            addon.ExcursionManager.CheckForMilestonePrompt,
+            addon.ExcursionManager,
+            processedGuide,
+            startStep,
+            stepCoords,
+            currentSched,
+            leveledTo
+        )
+    end
+
+    -- Check for Outleveled Chapter Bridge prompt
+    if addon.ChapterBridge then
+        addon:SafeCall(
+            "CheckForOutlevelPrompt",
+            addon.ChapterBridge.CheckForOutlevelPrompt,
+            addon.ChapterBridge,
+            processedGuide,
+            startStep,
+            stepCoords
+        )
+    end
+
+    -- Post-reload step focus jump for Excursion / Bridge start or cancel
+    local restoreBridgeId = addon.ChapterBridge and addon.ChapterBridge.restoreBridgeAnchorId or nil
+    if addon.ChapterBridge then addon.ChapterBridge.restoreBridgeAnchorId = nil end
+
+    if (addon.ExcursionManager and (addon.ExcursionManager.jumpToExcursionStart or addon.ExcursionManager.restoreAnchorStepId)) or restoreBridgeId then
+        local jumpExcursion = addon.ExcursionManager and addon.ExcursionManager.jumpToExcursionStart
+        local restoreId = (addon.ExcursionManager and addon.ExcursionManager.restoreAnchorStepId) or restoreBridgeId
+        if addon.ExcursionManager then
+            addon.ExcursionManager.jumpToExcursionStart = nil
+            addon.ExcursionManager.restoreAnchorStepId = nil
+        end
+
+        local targetStepIndex = nil
+        for idx, st in ipairs(processedGuide.steps) do
+            if jumpExcursion and st.rxpbqExcursion then
+                targetStepIndex = idx
+                break
+            elseif restoreId and st.stepId == restoreId then
+                targetStepIndex = idx
+                break
+            end
+        end
+
+        if targetStepIndex and type(rxp.SetStep) == "function" then
+            local function doJump()
+                pcall(rxp.SetStep, targetStepIndex)
+            end
+            if _G.C_Timer and _G.C_Timer.After then
+                _G.C_Timer.After(0.02, doJump)
+            else
+                doJump()
+            end
+        end
     end
 
     addon.lastReport = {
@@ -222,6 +375,8 @@ function Injector:ProcessRuntimeGuide(processedGuide)
         candidates = candidates,
         injectedCount = injectedCount,
         injectedStepCount = injectedStepCount,
+        excursionStepCount = excursionStepCount,
+        activeExcursion = addon.ExcursionManager and addon.ExcursionManager:GetActiveExcursion() or nil,
         previewHeldCount = previewHeldCount,
         isStockPreview = isStockPreview,
         pendingCount = pendingCount,
@@ -235,14 +390,14 @@ function Injector:ProcessRuntimeGuide(processedGuide)
     -- One-line chat heads-up when an important chain is skipped due to distance (once per guide switch)
     if importantSkipCount > 0 and profile.chatAlertImportantSkips ~= false and lastAlertedGuideKey ~= guideKey then
         lastAlertedGuideKey = guideKey
-        addon:Notify("|cffffaa33Heads up:|r %d far prerequisite chain%s in |cffffd100%s|r %s recommended to skip, which also skips follow-up chains/rewards ahead. Click the RXP badge or type |cff00ccff/rxpbq|r to inspect or Force Inject.",
+        addon:Notify("|cffffaa33Heads up:|r %d far prerequisite chain%s in |cffffd100%s|r %s recommended to skip, which also skips follow-up chains/rewards ahead. Click the GuideWeaver tab or type |cff00ccff/gw|r to inspect.",
             importantSkipCount,
             importantSkipCount == 1 and "" or "s",
             tostring(processedGuide.displayname or processedGuide.name),
             importantSkipCount == 1 and "is" or "are")
     elseif profile.chatNotifications and (injectedCount > 0 or pendingCount > 0) then
         if pendingCount > 0 then
-            addon:Notify("%d worthwhile prerequisite chain(s) ready to review (/rxpbq).", pendingCount)
+            addon:Notify("%d worthwhile prerequisite chain(s) ready to review (/gw).", pendingCount)
         else
             addon:Notify("Wove %d missing quest chain(s) (%d step%s) into %s.",
                 injectedCount, injectedStepCount, injectedStepCount == 1 and "" or "s",
@@ -280,14 +435,62 @@ function addon:InstallInjectorHook()
     end
 
     if self.RegisterEvent then
+        local function IsQuestTrackedBySidecar(questId)
+            questId = tonumber(questId)
+            if not questId or questId <= 0 then return false end
+            if self.ChapterBridge and self.ChapterBridge:GetActiveBridge() then
+                return true
+            end
+            if self.Adapter and self.Adapter:IsPlayerClassQuest(questId) then
+                return true
+            end
+            local exc = self.ExcursionManager and self.ExcursionManager:GetActiveExcursion()
+            if exc then
+                if exc.rootQuestId == questId then return true end
+                for _, cid in ipairs(exc.chainIds or {}) do
+                    if cid == questId then return true end
+                end
+            end
+            if self:IsDungeonQuestQueued(questId) then
+                return true
+            end
+            local report = self.lastReport
+            if report and report.candidates then
+                for _, cand in ipairs(report.candidates) do
+                    if cand.targetQuestId == questId then return true end
+                    for _, cid in ipairs(cand.chainQuestIds or {}) do
+                        if cid == questId then return true end
+                    end
+                end
+            end
+            return false
+        end
+
+        local function OnTrackedQuestChanged(_, arg1, arg2)
+            -- In Classic/Forever: QUEST_ACCEPTED passes (questLogIndex, questId) or (questId),
+            -- while QUEST_REMOVED / QUEST_TURNED_IN pass (questId, ...)
+            local qid = tonumber(arg2) or tonumber(arg1)
+            if IsQuestTrackedBySidecar(qid) then
+                self:RequestGuideReload()
+            end
+        end
+
+        self:RegisterEvent("QUEST_ACCEPTED", OnTrackedQuestChanged)
+        self:RegisterEvent("QUEST_REMOVED", OnTrackedQuestChanged)
+        self:RegisterEvent("QUEST_TURNED_IN", OnTrackedQuestChanged)
+
         self:RegisterEvent("PLAYER_REGEN_ENABLED", function()
             if self.reloadAfterCombat then
                 self.reloadAfterCombat = false
                 self:RequestGuideReload()
+            elseif self.RefreshUI then
+                self:SafeCall("RefreshUI", self.RefreshUI, self)
             end
         end)
-        self:RegisterEvent("PLAYER_LEVEL_UP", function()
+        self:RegisterEvent("PLAYER_LEVEL_UP", function(_, newLevel)
+            self.lastLevelUpLevel = tonumber(newLevel) or (self.Adapter and self.Adapter:GetPlayerLevel())
             self.Adapter:InvalidateCache()
+            self:RequestGuideReload()
         end)
     end
 

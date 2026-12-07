@@ -1,5 +1,5 @@
 local addonName, addon = ...
-addon = _G.RXPBestQuest or addon
+addon = _G.GuideWeaver or _G.RXPBestQuest or addon
 
 local ipairs, tostring = ipairs, tostring
 local fmt = string.format
@@ -18,7 +18,7 @@ local tinsert = table.insert
 --      • [Stock] 1-click toggle to compare unmodified RXP vs. Woven live
 -- 3. Tiny right-click quick-skip popup menu directly on the tab.
 --------------------------------------------------------------------------------
-local LINK_ICON = "|TInterface/FriendsFrame/UI-FriendsFrame-Link:12:12:0:0|t"
+local LINK_ICON = "|TInterface/AddOns/GuideWeaver/Media/icon.png:13:13:0:0|t"
 
 local STATUS_SHORT = {
     INJECT           = "|cff33ff99●|r",
@@ -74,6 +74,26 @@ local function ShouldDockLeftOf(anchor, neededWidth)
         return true
     end
     return false
+end
+
+local function AnchorBadgeToCorner(badge, anchor, cornerMode)
+    badge:ClearAllPoints()
+    cornerMode = cornerMode or "AUTO"
+    if cornerMode == "AUTO" then
+        if ShouldDockLeftOf(anchor, 58) then
+            badge:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -1, -4)
+        else
+            badge:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 1, -4)
+        end
+    elseif cornerMode == "TOPLEFT" then
+        badge:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -1, -4)
+    elseif cornerMode == "BOTTOMRIGHT" then
+        badge:SetPoint("BOTTOMLEFT", anchor, "BOTTOMRIGHT", 1, 4)
+    elseif cornerMode == "BOTTOMLEFT" then
+        badge:SetPoint("BOTTOMRIGHT", anchor, "BOTTOMLEFT", -1, 4)
+    else
+        badge:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 1, -4)
+    end
 end
 
 local function ApplyDarkBackdrop(frame, bgR, bgG, bgB, bgA, brR, brG, brB, brA)
@@ -230,6 +250,32 @@ function addon:ShowQuickMenu(anchorBtn)
     local menu = self.quickMenu
     local items = {}
 
+    local activeBr = self.ChapterBridge and self.ChapterBridge:GetActiveBridge()
+    if activeBr then
+        tinsert(items, {
+            text = "|cff33ff99↩ Cancel Chapter Bridge|r",
+            fn = function() addon.ChapterBridge:CancelBridge() end,
+        })
+    end
+
+    local activeExc = self.ExcursionManager and self.ExcursionManager:GetActiveExcursion()
+    if activeExc then
+        tinsert(items, {
+            text = "|cff33ffcc↩ End Excursion & Return|r",
+            fn = function() addon.ExcursionManager:CancelExcursion() end,
+        })
+    end
+
+    local milestone = self.ExcursionManager and self.ExcursionManager.pendingMilestone
+    if milestone and not activeExc then
+        local mName = tostring(milestone.name)
+        if #mName > 18 then mName = mName:sub(1, 16) .. ".." end
+        tinsert(items, {
+            text = fmt("|cff66ffcc⚡ Go Now ↩:|r %s", mName),
+            fn = function() addon.ExcursionManager:StartExcursion(milestone.rootQuestId) end,
+        })
+    end
+
     tinsert(items, {
         text = self.previewStockMode and "|cff33ff99✓ Resume Woven Guide|r" or "|cff88ddffPreview Stock Guide|r",
         fn = function() addon:ToggleStockPreview() end,
@@ -258,6 +304,10 @@ function addon:ShowQuickMenu(anchorBtn)
         end
     end
 
+    tinsert(items, {
+        text = "|cffffcc55⏩ Chapter Bridge (Outlevel)|r",
+        fn = function() addon:ToggleInspector(true, "bridge") end,
+    })
     tinsert(items, {
         text = "|cffcc99ffDungeon Prep Check|r",
         fn = function() addon:ToggleInspector(true, "dungeons") end,
@@ -324,7 +374,7 @@ function addon:InitializeUI()
         if not _G.GameTooltip or _G.GameTooltip:IsForbidden() then return end
         _G.GameTooltip:SetOwner(selfBtn, "ANCHOR_TOP")
         _G.GameTooltip:ClearLines()
-        _G.GameTooltip:AddLine("RXP Best Quest", 0.25, 0.82, 1.0)
+        _G.GameTooltip:AddLine("GuideWeaver", 0.25, 0.82, 1.0)
 
         local report = addon.lastReport
         if addon.previewStockMode then
@@ -387,6 +437,12 @@ function addon:InitializeUI()
     btn:Hide()
     self.badgeFrame = btn
     self:RefreshUI()
+
+    -- Ensure UI re-anchors if RXP's v2/v1 Guide Window finishes showing slightly after ProcessGuideTable on login
+    if _G.C_Timer and _G.C_Timer.After then
+        _G.C_Timer.After(0.6, function() addon:SafeCall("RefreshUI", addon.RefreshUI, addon) end)
+        _G.C_Timer.After(2.5, function() addon:SafeCall("RefreshUI", addon.RefreshUI, addon) end)
+    end
 end
 
 --------------------------------------------------------------------------------
@@ -410,8 +466,8 @@ function addon:EnsureDrawer()
         tinsert(_G.UISpecialFrames, "RXPBestQuestDrawer")
     end
 
-    -- Top Header Bar (22px)
-    local tabGuide = CreateMiniPillButton(d, 64, 18, "Guide")
+    -- Top Header Bar (22px): [Guide] [Bridge] [Dungeons] ... [Stock] [⚙] [×]
+    local tabGuide = CreateMiniPillButton(d, 46, 18, "Guide")
     tabGuide:SetPoint("TOPLEFT", d, "TOPLEFT", 5, -4)
     tabGuide:SetScript("OnClick", function()
         self.activeDrawerTab = "guide"
@@ -419,8 +475,18 @@ function addon:EnsureDrawer()
     end)
     d.tabGuide = tabGuide
 
-    local tabDungeons = CreateMiniPillButton(d, 74, 18, "Dungeons")
-    tabDungeons:SetPoint("LEFT", tabGuide, "RIGHT", 3, 0)
+    local tabBridge = CreateMiniPillButton(d, 50, 18, "Bridge")
+    tabBridge:SetPoint("LEFT", tabGuide, "RIGHT", 2, 0)
+    tabBridge.tooltipText = "Outleveled Chapter Wrap-Up & Bridge into next guide"
+    tabBridge:SetScript("OnClick", function()
+        self.activeDrawerTab = "bridge"
+        self.selectedBridgeHop = nil
+        self:PopulateDrawer()
+    end)
+    d.tabBridge = tabBridge
+
+    local tabDungeons = CreateMiniPillButton(d, 60, 18, "Dungeons")
+    tabDungeons:SetPoint("LEFT", tabBridge, "RIGHT", 2, 0)
     tabDungeons:SetScript("OnClick", function()
         self.activeDrawerTab = "dungeons"
         if not self.selectedDungeonIdx and addon.DungeonPrep then
@@ -432,17 +498,20 @@ function addon:EnsureDrawer()
 
     local closeBtn = CreateMiniPillButton(d, 20, 18, "×")
     closeBtn:SetPoint("TOPRIGHT", d, "TOPRIGHT", -4, -4)
-    closeBtn.tooltipText = "Close (/rxpbq)"
-    closeBtn:SetScript("OnClick", function() d:Hide() end)
+    closeBtn.tooltipText = "Close (/gw)"
+    closeBtn:SetScript("OnClick", function()
+        d:Hide()
+        addon:RefreshUI()
+    end)
 
     local gearBtn = CreateMiniPillButton(d, 22, 18, "⚙")
-    gearBtn:SetPoint("RIGHT", closeBtn, "LEFT", -3, 0)
-    gearBtn.tooltipText = "Settings (/rxpbq config)"
+    gearBtn:SetPoint("RIGHT", closeBtn, "LEFT", -2, 0)
+    gearBtn.tooltipText = "Settings (/gw config)"
     gearBtn:SetScript("OnClick", function() addon:OpenSettings() end)
 
-    local stockBtn = CreateMiniPillButton(d, 48, 18, "Stock")
-    stockBtn:SetPoint("RIGHT", gearBtn, "LEFT", -3, 0)
-    stockBtn.tooltipText = "Toggle unmodified Stock RXP guide preview"
+    local stockBtn = CreateMiniPillButton(d, 42, 18, "Stock")
+    stockBtn:SetPoint("RIGHT", gearBtn, "LEFT", -2, 0)
+    stockBtn.tooltipText = "Toggle unmodified Stock guide preview"
     stockBtn:SetScript("OnClick", function() addon:ToggleStockPreview() end)
     d.stockBtn = stockBtn
 
@@ -456,6 +525,13 @@ function addon:EnsureDrawer()
     local prevDungBtn = CreateMiniPillButton(d, 18, 16, "<")
     prevDungBtn:SetPoint("TOPLEFT", d, "TOPLEFT", 5, -25)
     prevDungBtn:SetScript("OnClick", function()
+        if self.activeDrawerTab == "bridge" then
+            if (self.selectedBridgeHop or 1) > 1 then
+                self.selectedBridgeHop = (self.selectedBridgeHop or 1) - 1
+                self:PopulateDrawer()
+            end
+            return
+        end
         local list = addon.DungeonPrep and addon.DungeonPrep:GetDungeons() or {}
         if #list > 0 then
             self.selectedDungeonIdx = ((self.selectedDungeonIdx or 1) - 2) % #list + 1
@@ -473,6 +549,11 @@ function addon:EnsureDrawer()
     local nextDungBtn = CreateMiniPillButton(d, 18, 16, ">")
     nextDungBtn:SetPoint("LEFT", dungTitle, "RIGHT", 4, 0)
     nextDungBtn:SetScript("OnClick", function()
+        if self.activeDrawerTab == "bridge" then
+            self.selectedBridgeHop = (self.selectedBridgeHop or 1) + 1
+            self:PopulateDrawer()
+            return
+        end
         local list = addon.DungeonPrep and addon.DungeonPrep:GetDungeons() or {}
         if #list > 0 then
             self.selectedDungeonIdx = (self.selectedDungeonIdx or 1) % #list + 1
@@ -585,7 +666,7 @@ function addon:PopulateDrawer()
 
     self:AnchorDrawer()
 
-    local isGuideTab = (self.activeDrawerTab ~= "dungeons")
+    local tabMode = self.activeDrawerTab or "guide"
 
     -- Highlight active header tab & Stock toggle
     local function styleTab(btn, active)
@@ -598,8 +679,9 @@ function addon:PopulateDrawer()
         end
         btn:UpdateVisualState()
     end
-    styleTab(d.tabGuide, isGuideTab)
-    styleTab(d.tabDungeons, not isGuideTab)
+    styleTab(d.tabGuide, tabMode == "guide")
+    styleTab(d.tabBridge, tabMode == "bridge")
+    styleTab(d.tabDungeons, tabMode == "dungeons")
     styleTab(d.stockBtn, self.previewStockMode)
 
     for _, r in ipairs(d.rows) do
@@ -607,7 +689,7 @@ function addon:PopulateDrawer()
     end
     d.emptyText:Hide()
 
-    if isGuideTab then
+    if tabMode == "guide" then
         d.prevDungBtn:Hide()
         d.dungTitle:Hide()
         d.nextDungBtn:Hide()
@@ -636,11 +718,76 @@ function addon:PopulateDrawer()
         end
 
         local raw = (report and report.candidates) or {}
-        if #raw == 0 then
+        local activeExc = addon.ExcursionManager and addon.ExcursionManager:GetActiveExcursion()
+        local milestone = (not activeExc) and addon.ExcursionManager and addon.ExcursionManager.pendingMilestone or nil
+        -- Even if user dismissed the floating toast, keep available Class Chains accessible right inside the drawer!
+        if not activeExc and not milestone and addon.ExcursionManager and addon.ExcursionManager.availableClassChains then
+            local cc = addon.ExcursionManager.availableClassChains[1]
+            if cc then
+                local _, _, classLabel = addon.Adapter:GetPlayerClassInfo()
+                milestone = {
+                    rootQuestId = cc.questId,
+                    finalQuestId = cc.finalQuestId or cc.questId,
+                    name = cc.name,
+                    classLabel = classLabel or "Class",
+                    requiredLevel = cc.requiredLevel,
+                    chainCount = #(cc.chainQuestIds or { cc.questId }),
+                    totalXP = cc.totalXP,
+                    inGuideStep = cc.inGuideStep,
+                }
+            end
+        end
+
+        if #raw == 0 and not activeExc and not milestone then
             d.emptyText:SetText("All quests and prerequisites in this guide are already satisfied or in your Quest Log.")
             d.emptyText:Show()
             d.content:SetHeight(60)
             return
+        end
+
+        local rowCursor = 0
+
+        -- Priority Banner Row: Active Excursion OR Unlocked Class Power-Spike!
+        if activeExc then
+            rowCursor = rowCursor + 1
+            local row = AcquireDrawerRow(d, rowCursor)
+            row:SetPoint("TOPLEFT", d.content, "TOPLEFT", 0, 0)
+            local rq = addon.Adapter:GetQuestData(activeExc.rootQuestId)
+            local qTitle = (rq and rq.name) or ("Quest #" .. tostring(activeExc.rootQuestId))
+            row.title:SetText(fmt("|cff33ffcc↩ Excursion:|r |cffffe088%s|r", qTitle))
+            row.sub:SetText(fmt("%d step(s) active • Auto-returns to paused guide step", activeExc.stepCount or 1))
+            row.btn1.label:SetText("|cffff8888End ↩|r")
+            row.btn1:SetWidth(46)
+            row.btn1.tooltipText = "Cancel excursion and snap right back to your paused guide step"
+            row.btn1:SetScript("OnClick", function() addon.ExcursionManager:CancelExcursion() end)
+            row.btn1:Show()
+            row.btn2:Hide()
+            row.title:SetWidth(185)
+            row:SetScript("OnEnter", nil)
+        elseif milestone then
+            rowCursor = rowCursor + 1
+            local row = AcquireDrawerRow(d, rowCursor)
+            row:SetPoint("TOPLEFT", d.content, "TOPLEFT", 0, 0)
+            row.title:SetText(fmt("|cff66ffcc⚡ Lv%d %s:|r |cffffe088%s|r", milestone.requiredLevel or 1, milestone.classLabel or "Class", milestone.name))
+            row.sub:SetText(fmt("%d-part chain • %s • Pick your style:", milestone.chainCount or 1, FormatCompactXP(milestone.totalXP)))
+
+            row.btn1.label:SetText("|cff33ffccGo ↩|r")
+            row.btn1:SetWidth(42)
+            row.btn1.tooltipText = "Go do this Class Chain right now, then auto-return to your exact guide spot!"
+            row.btn1:SetScript("OnClick", function()
+                addon.ExcursionManager:StartExcursion(milestone.rootQuestId)
+            end)
+            row.btn1:Show()
+
+            row.btn2.label:SetText("Later")
+            row.btn2:SetWidth(38)
+            row.btn2.tooltipText = "Finish what you're doing now; weave it when passing town"
+            row.btn2:SetScript("OnClick", function()
+                addon.ExcursionManager:DeferMilestoneToRoute(milestone)
+            end)
+            row.btn2:Show()
+            row.title:SetWidth(148)
+            row:SetScript("OnEnter", nil)
         end
 
         local sorted = {}
@@ -652,14 +799,16 @@ function addon:PopulateDrawer()
             return (a.deadlineStep or 999) < (b.deadlineStep or 999)
         end)
 
-        for idx, cand in ipairs(sorted) do
-            local row = AcquireDrawerRow(d, idx)
-            row:SetPoint("TOPLEFT", d.content, "TOPLEFT", 0, -((idx - 1) * ROW_HEIGHT))
+        for _, cand in ipairs(sorted) do
+            rowCursor = rowCursor + 1
+            local row = AcquireDrawerRow(d, rowCursor)
+            row:SetPoint("TOPLEFT", d.content, "TOPLEFT", 0, -((rowCursor - 1) * ROW_HEIGHT))
 
             local dot = cand.previewSuppressed and "|cff66ccff⏸|r" or (STATUS_SHORT[cand.decision] or "·")
-            local badge = cand.isDungeonPrep and "|cffcc88ff[D]|r "
+            local badge = cand.isClassQuest and "|cff66ddff[Class]|r "
+                or (cand.isDungeonPrep and "|cffcc88ff[D]|r "
                 or (cand.isLookahead and "|cff88ccff[Next]|r "
-                or (cand.isBreadcrumb and "|cffaaddee[BC]|r " or ""))
+                or (cand.isBreadcrumb and "|cffaaddee[BC]|r " or "")))
             row.title:SetText(fmt("%s %s|cffffe088%s|r", dot, badge, tostring(cand.targetQuestName)))
 
             local detourTxt = (cand.detourYards and cand.detourYards >= 20000)
@@ -707,11 +856,16 @@ function addon:PopulateDrawer()
                 end)
                 row.btn1:Show()
             elseif cand.decision == "RECOMMENDED_SKIP" then
-                row.btn1.label:SetText("|cff55ddffForce|r")
+                row.btn1.label:SetText("|cff33ffccGo ↩|r")
                 row.btn1:SetWidth(42)
-                row.btn1.tooltipText = "Force weave this chain anyway"
+                row.btn1.tooltipText = "Excursion Now: detour immediately & auto-return to your paused guide step"
                 row.btn1:SetScript("OnClick", function()
-                    addon:SetQuestOverride(cand.targetQuestId, "force")
+                    if addon.ExcursionManager then
+                        local firstQ = (cand.chainQuestIds and cand.chainQuestIds[1]) or cand.targetQuestId
+                        addon.ExcursionManager:StartExcursion(firstQ)
+                    else
+                        addon:SetQuestOverride(cand.targetQuestId, "force")
+                    end
                 end)
                 row.btn1:Show()
 
@@ -735,7 +889,136 @@ function addon:PopulateDrawer()
             row.title:SetWidth(row.btn2:IsShown() and 152 or 190)
         end
 
-        d.content:SetHeight(math_max(60, #sorted * ROW_HEIGHT))
+        d.content:SetHeight(math_max(60, rowCursor * ROW_HEIGHT))
+    elseif tabMode == "bridge" then
+        -- [Bridge] Outleveled Chapter Wrap-Up & Bridge Tab
+        d.subText:Hide()
+        d.prevDungBtn:Show()
+        d.dungTitle:Show()
+        d.nextDungBtn:Show()
+        d.subActionBtn:Show()
+
+        local rxp = addon.Adapter and addon.Adapter.rxp
+        local curGuide = rxp and rxp.currentGuide
+        if not (curGuide and not curGuide.empty and addon.ChapterBridge) then
+            d.dungTitle:SetText("No Active Guide")
+            d.subActionBtn:Hide()
+            d.emptyText:SetText("Load a guide first to preview wrapping up & bridging into the next chapter.")
+            d.emptyText:Show()
+            d.content:SetHeight(60)
+            return
+        end
+
+        local activeBr = addon.ChapterBridge:GetActiveBridge()
+        local stepCoords = addon.RoutePlanner:BuildStepCoordinateMap(curGuide)
+        local eval = addon.ChapterBridge:EvaluateBridge(curGuide, 1, stepCoords, self.selectedBridgeHop)
+        if not (eval and eval.hasNextGuide and eval.targetInfo) then
+            d.dungTitle:SetText("Final Chapter")
+            d.subActionBtn:Hide()
+            d.emptyText:SetText("This guide has no #next chapter configured to bridge into.")
+            d.emptyText:Show()
+            d.content:SetHeight(60)
+            return
+        end
+
+        self.selectedBridgeHop = eval.hopIndex
+        if addon.ChapterBridge then
+            addon.ChapterBridge.selectedHopIndex = eval.hopIndex
+        end
+        d.dungTitle:SetText(fmt("-> |cffffe088%s|r", tostring(eval.targetInfo.displayName)))
+
+        if activeBr then
+            d.subActionBtn.label:SetText("|cffff8888Cancel ↩|r")
+            d.subActionBtn.tooltipText = "Cancel Interim Bridge and restore original guide"
+            d.subActionBtn:SetScript("OnClick", function()
+                addon.ChapterBridge:CancelBridge()
+            end)
+        else
+            local totalPrep = #eval.abandonList + #eval.wrapUpQuests + #eval.missedFPs
+            d.subActionBtn.label:SetText(totalPrep == 0 and "|cff33ff99Jump ⏩|r" or "|cff33ffccBridge ⏩|r")
+            d.subActionBtn.tooltipText = totalPrep == 0
+                and "0 missing pre-reqs or filler — load target guide immediately!"
+                or "Replace remaining filler with a compact Bridge route (drop filler -> finish pre-reqs/FPs -> advance)"
+            d.subActionBtn:SetScript("OnClick", function()
+                addon.ChapterBridge:StartBridge(eval.hopIndex)
+            end)
+        end
+
+        local rowIdx = 0
+
+        -- Overview Banner Row
+        rowIdx = rowIdx + 1
+        local sumRow = AcquireDrawerRow(d, rowIdx)
+        sumRow:SetPoint("TOPLEFT", d.content, "TOPLEFT", 0, 0)
+        local statusTag = eval.isOutleveled
+            and fmt("|cffffcc44Outleveled (Lv%d > %s)|r", eval.playerLevel, tostring(eval.currentMax))
+            or fmt("|cff88ccffPreview (Lv%d)|r", eval.playerLevel)
+        sumRow.title:SetText(fmt("⏩ %s", statusTag))
+        sumRow.sub:SetText(fmt("Skips %d filler steps • %d drop • %d finish",
+            eval.skippedStepCount or 0, #eval.abandonList, #eval.wrapUpQuests + #eval.missedFPs))
+        sumRow.btn1:Hide()
+        sumRow.btn2:Hide()
+        sumRow.title:SetWidth(180)
+        if #eval.abandonList > 0 then
+            sumRow.btn1.label:SetText("|cffff8866Drop All|r")
+            sumRow.btn1:SetWidth(54)
+            sumRow.btn1.tooltipText = "Abandon all safe outleveled filler quests in your Quest Log now"
+            sumRow.btn1:SetScript("OnClick", function()
+                addon.ChapterBridge:AbandonSafeQuests(curGuide)
+            end)
+            sumRow.btn1:Show()
+        end
+        sumRow:SetScript("OnEnter", nil)
+
+        -- Must-Finish Flight Paths
+        for _, fp in ipairs(eval.missedFPs) do
+            rowIdx = rowIdx + 1
+            local row = AcquireDrawerRow(d, rowIdx)
+            row:SetPoint("TOPLEFT", d.content, "TOPLEFT", 0, -((rowIdx - 1) * ROW_HEIGHT))
+            row.title:SetText(fmt("|cff66ddff✈ %s|r", tostring(fp.label)))
+            row.sub:SetText("Grab Flight Path before leaving zone")
+            row.title:SetWidth(225)
+            row.btn1:Hide()
+            row.btn2:Hide()
+            row:SetScript("OnEnter", nil)
+        end
+
+        -- Must-Finish Quests (Ready Turn-Ins & Next-Guide Pre-Reqs)
+        for _, wq in ipairs(eval.wrapUpQuests) do
+            rowIdx = rowIdx + 1
+            local row = AcquireDrawerRow(d, rowIdx)
+            row:SetPoint("TOPLEFT", d.content, "TOPLEFT", 0, -((rowIdx - 1) * ROW_HEIGHT))
+            local icon = (wq.kind == "READY_TURNIN") and "|cff33ff99✓|r" or "|cffffcc55⚡|r"
+            row.title:SetText(fmt("%s |cffffe088%s|r", icon, tostring(wq.name)))
+            row.sub:SetText(fmt("%s • %s", FormatCompactXP(wq.xp), tostring(wq.reason)))
+            row.title:SetWidth(225)
+            row.btn1:Hide()
+            row.btn2:Hide()
+            row:SetScript("OnEnter", nil)
+        end
+
+        -- Safe-to-Abandon Quests in Quest Log
+        for _, ab in ipairs(eval.abandonList) do
+            rowIdx = rowIdx + 1
+            local row = AcquireDrawerRow(d, rowIdx)
+            row:SetPoint("TOPLEFT", d.content, "TOPLEFT", 0, -((rowIdx - 1) * ROW_HEIGHT))
+            row.title:SetText(fmt("|cffff7766× %s|r", tostring(ab.name)))
+            row.sub:SetText(tostring(ab.reason))
+            row.title:SetWidth(185)
+            row.btn1.label:SetText("Drop")
+            row.btn1:SetWidth(40)
+            row.btn1.tooltipText = "Abandon this outleveled quest now"
+            row.btn1:SetScript("OnClick", function()
+                if addon.Adapter:AbandonQuestById(ab.questId) then
+                    addon:RequestGuideReload()
+                end
+            end)
+            row.btn1:Show()
+            row.btn2:Hide()
+            row:SetScript("OnEnter", nil)
+        end
+
+        d.content:SetHeight(math_max(60, rowIdx * ROW_HEIGHT))
     else
         -- [Dungeons] Pre-Quest Ready Check Tab
         d.subText:Hide()
@@ -837,18 +1120,156 @@ function addon:PopulateDrawer()
     end
 end
 
+function addon:EnsureMilestonePopup()
+    if self.milestonePopup or not _G.CreateFrame then
+        return self.milestonePopup
+    end
+
+    local template = _G.BackdropTemplateMixin and "BackdropTemplate" or nil
+    local p = _G.CreateFrame("Frame", "RXPBestQuestMilestonePopup", _G.UIParent, template)
+    p:SetSize(256, 54)
+    p:SetFrameStrata("MEDIUM")
+    p:SetFrameLevel(58)
+    p:EnableMouse(true)
+    p:SetClampedToScreen(true)
+    ApplyDarkBackdrop(p, 0.05, 0.09, 0.12, 0.96, 0.25, 0.82, 0.72, 0.92)
+
+    local title = p:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    title:SetPoint("TOPLEFT", p, "TOPLEFT", 7, -6)
+    title:SetWidth(220)
+    title:SetJustifyH("LEFT")
+    title:SetWordWrap(false)
+    p.title = title
+
+    local sub = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    sub:SetPoint("BOTTOMLEFT", p, "BOTTOMLEFT", 7, 7)
+    sub:SetWidth(112)
+    sub:SetJustifyH("LEFT")
+    sub:SetWordWrap(false)
+    p.sub = sub
+
+    local closeBtn = CreateMiniPillButton(p, 18, 16, "×")
+    closeBtn:SetPoint("TOPRIGHT", p, "TOPRIGHT", -4, -4)
+    closeBtn.tooltipText = "Dismiss for now (still available in the side tab)"
+    p.closeBtn = closeBtn
+
+    local laterBtn = CreateMiniPillButton(p, 52, 17, "Later")
+    laterBtn:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", -5, 5)
+    laterBtn.tooltipText = "Finish what you're doing now; weave it when passing town"
+    p.laterBtn = laterBtn
+
+    local goBtn = CreateMiniPillButton(p, 68, 17, "|cff33ffccGo Now ↩|r")
+    goBtn:SetPoint("RIGHT", laterBtn, "LEFT", -3, 0)
+    goBtn.tooltipText = "Do your Class / Power-Spike chain now, then auto-return to this exact guide step!"
+    p.goBtn = goBtn
+
+    p:Hide()
+    self.milestonePopup = p
+    return p
+end
+
+function addon:RefreshMilestonePopup(anchor, profile)
+    local milestone = (profile.milestonePopupMode == "popup") and self.ExcursionManager and self.ExcursionManager.pendingMilestone or nil
+    local bridgePrompt = (not milestone) and (profile.outlevelPopupMode == "popup") and self.ChapterBridge and self.ChapterBridge.pendingPrompt or nil
+    local activeExc = self.ExcursionManager and self.ExcursionManager:GetActiveExcursion()
+    local activeBr = self.ChapterBridge and self.ChapterBridge:GetActiveBridge()
+    local inCombat = _G.InCombatLockdown and _G.InCombatLockdown()
+    local drawerShown = self.drawerFrame and self.drawerFrame:IsShown()
+
+    if not (profile.enabled and (milestone or bridgePrompt) and not activeExc and not activeBr and not inCombat and not drawerShown) then
+        if self.milestonePopup then
+            self.milestonePopup:Hide()
+        end
+        return
+    end
+
+    local p = self:EnsureMilestonePopup()
+    if not p then return end
+
+    if milestone then
+        ApplyDarkBackdrop(p, 0.05, 0.09, 0.12, 0.96, 0.25, 0.82, 0.72, 0.92)
+        p.title:SetText(fmt("|cff66ffcc⚡ Lv%d %s:|r |cffffe088%s|r", milestone.requiredLevel or 1, milestone.classLabel or "Class", milestone.name))
+        p.sub:SetText(fmt("%d-step • %s", milestone.chainCount or 1, FormatCompactXP(milestone.totalXP)))
+        p.goBtn.label:SetText("|cff33ffccGo Now ↩|r")
+        p.laterBtn.label:SetText("Later")
+
+        p.goBtn:SetScript("OnClick", function()
+            p:Hide()
+            addon.ExcursionManager:StartExcursion(milestone.rootQuestId)
+        end)
+        p.laterBtn:SetScript("OnClick", function()
+            p:Hide()
+            addon.ExcursionManager:DeferMilestoneToRoute(milestone)
+        end)
+        p.closeBtn:SetScript("OnClick", function()
+            p:Hide()
+            addon.ExcursionManager:DismissMilestone(milestone.rootQuestId)
+        end)
+    elseif bridgePrompt then
+        ApplyDarkBackdrop(p, 0.06, 0.09, 0.11, 0.96, 0.88, 0.72, 0.25, 0.92)
+        p.title:SetText(fmt("|cffffcc44⏩ Lv%d > %s:|r Bridge to |cffffe088%s|r?",
+            bridgePrompt.playerLevel or 1, tostring(bridgePrompt.currentMax or ""), tostring(bridgePrompt.targetDisplay)))
+        p.sub:SetText(fmt("Drop %d • Finish %d", bridgePrompt.abandonCount or 0, bridgePrompt.wrapUpCount or 0))
+        p.goBtn.label:SetText("|cff33ff99Bridge ⏩|r")
+        p.laterBtn.label:SetText("Review")
+
+        p.goBtn:SetScript("OnClick", function()
+            p:Hide()
+            addon.ChapterBridge:StartBridge(bridgePrompt.hopIndex)
+        end)
+        p.laterBtn:SetScript("OnClick", function()
+            p:Hide()
+            addon:ToggleInspector(true, "bridge")
+        end)
+        p.closeBtn:SetScript("OnClick", function()
+            p:Hide()
+            addon.ChapterBridge:DismissOutlevelPrompt(bridgePrompt.guideKey)
+        end)
+    end
+
+    p:ClearAllPoints()
+    if anchor and anchor:IsShown() then
+        if ShouldDockLeftOf(anchor, 264) then
+            p:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -2, -24)
+        else
+            p:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 2, -24)
+        end
+    else
+        p:SetPoint("TOP", _G.UIParent, "TOP", 0, -120)
+    end
+    p:Show()
+end
+
 function addon:RefreshUI()
+    local profile = self.db and self.db.profile or self.DEFAULTS.profile
+    local anchor = ResolveRxpAnchorFrame()
+
+    -- Hook RXP anchor OnShow/OnHide once so our corner tab tracks RXP visibility automatically
+    if anchor and not anchor.rxpbqHooked and type(anchor.HookScript) == "function" then
+        anchor.rxpbqHooked = true
+        pcall(anchor.HookScript, anchor, "OnShow", function()
+            addon:SafeCall("RefreshUI", addon.RefreshUI, addon)
+        end)
+        pcall(anchor.HookScript, anchor, "OnHide", function()
+            if addon.badgeFrame then addon.badgeFrame:Hide() end
+            if addon.milestonePopup then addon.milestonePopup:Hide() end
+            if addon.drawerFrame then addon.drawerFrame:Hide() end
+        end)
+    end
+
     if self.badgeFrame then
-        local profile = self.db and self.db.profile or self.DEFAULTS.profile
         local report = self.lastReport
-        local anchor = ResolveRxpAnchorFrame()
 
         local inj = report and (report.injectedCount or 0) or 0
         local held = report and (report.previewHeldCount or 0) or 0
         local pend = report and (report.pendingCount or 0) or 0
         local impSkip = report and (report.importantSkipCount or 0) or 0
         local qDung = self.DungeonPrep and self.DungeonPrep:GetTotalQueuedCount() or 0
-        local hasActivity = (inj > 0 or held > 0 or pend > 0 or impSkip > 0 or qDung > 0 or self.previewStockMode)
+        local activeExc = self.ExcursionManager and self.ExcursionManager:GetActiveExcursion()
+        local activeBr = self.ChapterBridge and self.ChapterBridge:GetActiveBridge()
+        local milestone = (profile.milestonePopupMode ~= "off") and self.ExcursionManager and self.ExcursionManager.pendingMilestone or nil
+        local bridgePrompt = (profile.outlevelPopupMode ~= "off") and self.ChapterBridge and self.ChapterBridge.pendingPrompt or nil
+        local hasActivity = (activeBr ~= nil or activeExc ~= nil or milestone ~= nil or bridgePrompt ~= nil or inj > 0 or held > 0 or pend > 0 or impSkip > 0 or qDung > 0 or self.previewStockMode)
 
         if profile.enabled
             and profile.showRXPBadge
@@ -857,17 +1278,28 @@ function addon:RefreshUI()
             and (hasActivity or profile.showIdleTab ~= false)
         then
             self.badgeFrame:SetParent(anchor)
-            self.badgeFrame:ClearAllPoints()
-            if ShouldDockLeftOf(anchor, 58) then
-                self.badgeFrame:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -1, -4)
-            else
-                self.badgeFrame:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 1, -4)
-            end
+            AnchorBadgeToCorner(self.badgeFrame, anchor, profile.badgeCorner)
 
-            if self.previewStockMode then
+            if activeBr then
+                self.badgeFrame.label:SetText("|cff33ff99⏩Brg|r")
+                self.badgeFrame.idleAlpha = 0.96
+                ApplyDarkBackdrop(self.badgeFrame, 0.05, 0.13, 0.10, 0.94, 0.30, 0.92, 0.55, 0.92)
+            elseif activeExc then
+                self.badgeFrame.label:SetText("|cff33ffcc↩ Exc|r")
+                self.badgeFrame.idleAlpha = 0.96
+                ApplyDarkBackdrop(self.badgeFrame, 0.05, 0.13, 0.14, 0.94, 0.25, 0.90, 0.75, 0.92)
+            elseif self.previewStockMode then
                 self.badgeFrame.label:SetText("|cff88ddffStock|r")
                 self.badgeFrame.idleAlpha = 0.92
                 ApplyDarkBackdrop(self.badgeFrame, 0.06, 0.13, 0.20, 0.92, 0.35, 0.75, 0.95, 0.9)
+            elseif milestone then
+                self.badgeFrame.label:SetText(inj > 0 and fmt("|cff66ffcc⚡|r|cff55ddff+%d|r", inj) or "|cff66ffcc⚡Class|r")
+                self.badgeFrame.idleAlpha = 0.95
+                ApplyDarkBackdrop(self.badgeFrame, 0.05, 0.11, 0.13, 0.93, 0.30, 0.88, 0.78, 0.90)
+            elseif bridgePrompt then
+                self.badgeFrame.label:SetText(inj > 0 and fmt("|cffffcc44⏩|r|cff55ddff+%d|r", inj) or "|cffffcc44⏩Next|r")
+                self.badgeFrame.idleAlpha = 0.95
+                ApplyDarkBackdrop(self.badgeFrame, 0.08, 0.09, 0.08, 0.93, 0.90, 0.72, 0.25, 0.90)
             elseif pend > 0 then
                 self.badgeFrame.label:SetText(fmt("|cffffcc33?%d|r", pend))
                 self.badgeFrame.idleAlpha = 0.95
@@ -904,6 +1336,8 @@ function addon:RefreshUI()
         end
     end
 
+    self:RefreshMilestonePopup(anchor, profile)
+
     if self.drawerFrame and self.drawerFrame:IsShown() then
         self:PopulateDrawer()
     end
@@ -911,7 +1345,7 @@ end
 
 function addon:ToggleInspector(forceShow, targetTab)
     if _G.InCombatLockdown and _G.InCombatLockdown() then
-        self:Notify("Cannot open RXP Best Quest drawer during combat.")
+        self:Notify("Cannot open GuideWeaver drawer during combat.")
         return
     end
 
@@ -927,9 +1361,13 @@ function addon:ToggleInspector(forceShow, targetTab)
 
     if d:IsShown() and not forceShow then
         d:Hide()
+        self:RefreshUI()
         return
     end
 
+    if self.milestonePopup then
+        self.milestonePopup:Hide()
+    end
     d:Show()
     self:PopulateDrawer()
 end

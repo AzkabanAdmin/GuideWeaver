@@ -25,6 +25,10 @@ local activeQuests = {}
 local completeObjectives = {}
 local activeQuestLogCount = 8
 local partySubgroupMembers = 0
+local bagItemCounts = {}
+local registeredEvents = {}
+local lastSetStepArg = nil
+local selectedAbandonQuestId = nil
 
 _G.GetTime = function() return 1000 end
 _G.UnitLevel = function() return playerLevel end
@@ -40,9 +44,39 @@ _G.C_QuestLog = {
     IsQuestFlaggedCompleted = function(id) return completedQuests[id] == true end,
     IsOnQuest = function(id) return activeQuests[id] == true end,
     IsComplete = function(id) return completeObjectives[id] == true end,
-    GetNumQuestLogEntries = function() return activeQuestLogCount + 3, activeQuestLogCount end,
+    GetNumQuestLogEntries = function()
+        local ids = {}
+        for qid, on in pairs(activeQuests) do
+            if on then ids[#ids + 1] = qid end
+        end
+        if #ids > 0 then
+            return #ids, #ids
+        end
+        return activeQuestLogCount + 3, activeQuestLogCount
+    end,
+    GetInfo = function(idx)
+        local ids = {}
+        for qid, on in pairs(activeQuests) do
+            if on then ids[#ids + 1] = qid end
+        end
+        table.sort(ids)
+        local qid = ids[idx]
+        if qid then
+            return { questID = qid, isHeader = false, isHidden = false }
+        end
+        return nil
+    end,
     GetMaxNumQuestsCanAccept = function() return 20 end,
     IsUnitOnQuest = function() return false end,
+    SetSelectedQuest = function(qid) selectedAbandonQuestId = qid end,
+    SetAbandonQuest = function() end,
+    AbandonQuest = function()
+        if selectedAbandonQuestId then
+            activeQuests[selectedAbandonQuestId] = nil
+            completeObjectives[selectedAbandonQuestId] = nil
+            selectedAbandonQuestId = nil
+        end
+    end,
 }
 
 _G.C_Timer = {
@@ -71,6 +105,8 @@ local MOCK_NPCS = {
 local MOCK_ITEMS = {
     [9001] = { name = "Sword of the Ancients", quality = 3, itemLevel = 34, class = 2, questRewards = { 3005 } },
     [9002] = { name = "Signet of the Thane", quality = 3, itemLevel = 32, class = 4, questRewards = { 6003 } },
+    [9010] = { name = "Westfall Deed", quality = 2, itemLevel = 15, class = 12, npcDrops = { 102 } },
+    [9011] = { name = "OOX-17 Distress Beacon", quality = 2, itemLevel = 40, class = 12, npcDrops = { 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102, 102 } },
 }
 
 _G.C_Item = {
@@ -78,6 +114,9 @@ _G.C_Item = {
         local it = MOCK_ITEMS[itemId]
         if not it then return nil end
         return it.name, "|cff0070dd|Hitem:" .. itemId .. "|h[" .. it.name .. "]|h|r", it.quality, it.itemLevel, 20, "Weapon", "Sword", 1, "INVTYPE_WEAPON", 135349, 1000, it.class
+    end,
+    GetItemCount = function(itemId)
+        return bagItemCounts[itemId] or 0
     end,
 }
 
@@ -333,6 +372,56 @@ local MOCK_QUESTS = {
         finishedBy = { { 103 } },
         xp = 2400,
     },
+    -- Bag-item starter vs World-drop RNG starter quests
+    [8601] = {
+        name = "Furlbrow's Deed",
+        requiredLevel = 14,
+        questLevel = 22,
+        startedBy = { nil, nil, { 9010 } },
+        finishedBy = { { 103 } },
+        xp = 1900,
+    },
+    [8602] = {
+        name = "Find OOX-17/TN!",
+        requiredLevel = 20,
+        questLevel = 25,
+        startedBy = { nil, nil, { 9011 } },
+        finishedBy = { { 103 } },
+        xp = 2100,
+    },
+    [8603] = {
+        name = "Rescue OOX-17/TN!",
+        requiredLevel = 20,
+        questLevel = 25,
+        preQuestSingle = { 8602 },
+        startedBy = { { 103 } },
+        finishedBy = { { 103 } },
+        xp = 2500,
+    },
+    -- Multi-part Warrior Class Power-Spike Chain (zoneOrSort = -81 = WARRIOR!)
+    [9101] = {
+        name = "A Warrior's Training",
+        requiredLevel = 23,
+        questLevel = 24,
+        zoneOrSort = -81,
+        requiredClasses = 1,
+        nextQuestInChain = 9102,
+        startedBy = { { 108 } },
+        objectives = { { { 102, "Sparring Dummy tested", 1 } } },
+        finishedBy = { { 108 } },
+        xp = 1950,
+    },
+    [9102] = {
+        name = "Bartleby's Mug",
+        requiredLevel = 23,
+        questLevel = 25,
+        zoneOrSort = -81,
+        requiredClasses = 1,
+        preQuestSingle = { 9101 },
+        startedBy = { { 108 } },
+        finishedBy = { { 108 } },
+        xp = 2350,
+    },
 }
 
 -- Mock RXP Addon
@@ -347,6 +436,10 @@ local mockRxp = {
     IsOnQuest = function(id) return activeQuests[id] == true end,
     IsQuestComplete = function(id) return completeObjectives[id] == true end,
     GetGuideProgress = function() return 1, nil end,
+    SetStep = function(n, n2)
+        if type(n) == "table" then n = n2 end
+        lastSetStepArg = n
+    end,
 }
 
 function mockRxp.ParseLine(line, step)
@@ -394,6 +487,19 @@ function mockRxp.ParseLine(line, step)
         table.insert(step.elements, { tag = "hs", text = "Hearth", step = step })
     elseif line:match("^%.fly%s*") then
         table.insert(step.elements, { tag = "fly", text = "Fly", step = step })
+    elseif line:match("^%.fp%s*") then
+        table.insert(step.elements, { tag = "fp", text = "Get Flight Path", step = step })
+    elseif line:match("^%.home%s*") then
+        table.insert(step.elements, { tag = "home", text = "Set Hearthstone", step = step })
+    elseif line:match("^%.use%s+") then
+        local iid = line:match("^%.use%s+(%d+)")
+        table.insert(step.elements, { tag = "use", itemId = tonumber(iid), textOnly = true, step = step })
+    elseif line:match("^%.abandon%s+") then
+        local qid, txt = line:match("^%.abandon%s+(%d+)%s*>>%s*(.*)")
+        table.insert(step.elements, { tag = "abandon", ids = { tonumber(qid) }, text = txt, step = step })
+    elseif line:match("^%.next%s+") then
+        local nxt = line:match("^%.next%s+(.+)")
+        table.insert(step.elements, { tag = "next", next = nxt, textOnly = true, step = step })
     end
 end
 
@@ -503,7 +609,7 @@ _G.LibStub = setmetatable({
         ["AceAddon-3.0"] = {
             NewAddon = function(_, tbl, name)
                 tbl.name = name
-                tbl.RegisterEvent = function() end
+                tbl.RegisterEvent = function(_, ev, fn) registeredEvents[ev] = fn end
                 tbl.RegisterChatCommand = function() end
                 tbl.Print = function() end
                 return tbl
@@ -529,6 +635,8 @@ local addonFiles = {
     "PayoffAnalyzer.lua",
     "ChainResolver.lua",
     "DungeonPrep.lua",
+    "ExcursionManager.lua",
+    "ChapterBridge.lua",
     "WorthEvaluator.lua",
     "RoutePlanner.lua",
     "StepSynthesizer.lua",
@@ -540,10 +648,10 @@ local sharedNs = {}
 for _, file in ipairs(addonFiles) do
     local chunk, err = loadfile(file)
     assert(chunk, "Failed to load " .. file .. ": " .. tostring(err))
-    chunk("RXPBestQuest", sharedNs)
+    chunk("GuideWeaver", sharedNs)
 end
 
-local BQ = _G.RXPBestQuest
+local BQ = _G.GuideWeaver
 BQ:OnInitialize()
 BQ:OnEnable()
 
@@ -657,10 +765,11 @@ end)
 RunTest("Weaves 1001 (accept -> complete -> turnin) across Town -> Camp -> Town with ~0 yd detour and causal order", function()
     local posAccept, posComplete, posTurnin, posTarget1002
     for idx, st in ipairs(result.steps) do
-        if st.rxpbq and st.rxpbq.questId == 1001 then
-            if st.rxpbq.stage == "accept" then posAccept = idx end
-            if st.rxpbq.stage == "complete" then posComplete = idx end
-            if st.rxpbq.stage == "turnin" then posTurnin = idx end
+        if BQ.StepContainsQuest(st, 1001) then
+            local stg = (st.rxpbq.stagesByQuest and st.rxpbq.stagesByQuest[1001]) or st.rxpbq.stage
+            if stg == "accept" then posAccept = idx end
+            if stg == "complete" then posComplete = idx end
+            if stg == "turnin" then posTurnin = idx end
         end
         if st.stepId == 105 then posTarget1002 = idx end
     end
@@ -689,8 +798,8 @@ end)
 RunTest("Injects nearby breadcrumb 1003 (<= 150 yd) while ignoring far breadcrumb 1004", function()
     local has1003, has1004 = false, false
     for _, st in ipairs(result.steps) do
-        if st.rxpbq and st.rxpbq.questId == 1003 then has1003 = true end
-        if st.rxpbq and st.rxpbq.questId == 1004 then has1004 = true end
+        if BQ.StepContainsQuest(st, 1003) then has1003 = true end
+        if BQ.StepContainsQuest(st, 1004) then has1004 = true end
     end
     assert(has1003, "Expected close breadcrumb 1003 to be injected")
     assert(not has1004, "Expected far breadcrumb 1004 not to be injected")
@@ -699,7 +808,7 @@ end)
 RunTest("Recovers worthwhile optional cross-guide turn-in 2001 and respects toggle", function()
     local has2001 = false
     for _, st in ipairs(result.steps) do
-        if st.rxpbq and st.rxpbq.questId == 2001 then has2001 = true end
+        if BQ.StepContainsQuest(st, 2001) then has2001 = true end
     end
     assert(has2001, "Expected optional cross-guide quest 2001 pickup/complete to be injected")
 
@@ -707,7 +816,7 @@ RunTest("Recovers worthwhile optional cross-guide turn-in 2001 and respects togg
     local resDisabled = mockRxp.ProcessGuideTable(testGuide)
     local hasWhenDisabled = false
     for _, st in ipairs(resDisabled.steps) do
-        if st.rxpbq and st.rxpbq.questId == 2001 then hasWhenDisabled = true end
+        if BQ.StepContainsQuest(st, 2001) then hasWhenDisabled = true end
     end
     assert(not hasWhenDisabled, "Expected 2001 NOT to be injected when includeOptionalTurnIns = false")
     BQ.db.profile.includeOptionalTurnIns = true
@@ -716,7 +825,7 @@ end)
 RunTest("Lookahead (#next) injects nearby prerequisite 5001 for next guide chapter", function()
     local has5001 = false
     for _, st in ipairs(result.steps) do
-        if st.rxpbq and st.rxpbq.questId == 5001 then has5001 = true end
+        if BQ.StepContainsQuest(st, 5001) then has5001 = true end
     end
     assert(has5001, "Expected lookahead prerequisite 5001 to be injected along route")
 end)
@@ -734,7 +843,7 @@ RunTest("Prompt Mode holds chains until approved, and Force/Ignore overrides wor
     -- Test Ignore override on 1002
     BQ:SetQuestOverride(1002, "ignore")
     for _, st in ipairs(mockRxp.currentGuide.steps) do
-        assert(not (st.rxpbq and st.rxpbq.targetQuestId == 1002), "Ignored quest 1002 should not be injected")
+        assert(not BQ.StepContainsQuest(st, 1001), "Ignored quest 1002 prereq 1001 should not be injected")
     end
     BQ:SetQuestOverride(1002, nil)
     BQ.db.profile.injectionMode = "auto"
@@ -787,8 +896,9 @@ RunTest("Mid-guide jump (starting at Step 3 after skipping Step 1) recovers miss
 
     local recovered4001 = false
     for _, st in ipairs(midRes.steps) do
-        if st.rxpbq and st.rxpbq.questId == 4001 and st.rxpbq.stage == "accept" then
-            recovered4001 = true
+        if BQ.StepContainsQuest(st, 4001) then
+            local stg = (st.rxpbq.stagesByQuest and st.rxpbq.stagesByQuest[4001]) or st.rxpbq.stage
+            if stg == "accept" then recovered4001 = true end
         end
     end
     assert(recovered4001, "Expected mid-guide jump to recover missed .accept 4001 before .turnin 4001")
@@ -804,11 +914,11 @@ end)
 RunTest("Woven steps carry chain-link badge in step.title and step-list visible note (hideTooltip == false)", function()
     local checkedWoven = false
     for _, st in ipairs(result.steps) do
-        if st.rxpbq and st.rxpbq.questId == 1001 then
-            assert(st.title and st.title:find("Woven Step"), "Expected Woven Step title badge on injected step")
+        if BQ.StepContainsQuest(st, 1001) then
+            assert(st.title and (st.title:find("Woven Step") or st.title:find("Woven Hub Step")), "Expected Woven Step title badge on injected step")
             local foundVisibleNote = false
             for _, el in ipairs(st.elements) do
-                if el.rxpbqNote and el.hideTooltip == false and el.text:find("UI%-FriendsFrame%-Link") then
+                if el.rxpbqNote and el.hideTooltip == false and el.text:find("GuideWeaver/Media/icon%.png") then
                     foundVisibleNote = true
                 end
             end
@@ -922,7 +1032,7 @@ RunTest("DungeonPrep discovers Deadmines (1581), detects missing outdoor pre-cha
     local prepRes = mockRxp.ProcessGuideTable(testGuide)
     local wove7001 = false
     for _, st in ipairs(prepRes.steps) do
-        if st.rxpbq and st.rxpbq.questId == 7001 then
+        if BQ.StepContainsQuest(st, 7001) then
             wove7001 = true
         end
     end
@@ -1000,6 +1110,394 @@ RunTest("Minimal UI corner tab, pop-out side drawer (Guide & Dungeons tabs), and
 
     BQ:ShowQuickMenu(BQ.badgeFrame)
     assert(BQ.quickMenu and BQ.quickMenu:IsShown(), "Expected right-click Quick Menu shown")
+end)
+
+RunTest("Same-Hub Step Merging consolidates co-located woven pickups into one Woven Hub Step", function()
+    BQ.db.profile.mergeHubSteps = true
+    local mergedRes = mockRxp.ProcessGuideTable(testGuide)
+    BQ.db.profile.mergeHubSteps = false
+    local unmergedRes = mockRxp.ProcessGuideTable(testGuide)
+    BQ.db.profile.mergeHubSteps = true
+
+    assert(#mergedRes.steps < #unmergedRes.steps,
+        string.format("Expected merged step count (%d) < unmerged (%d)", #mergedRes.steps, #unmergedRes.steps))
+
+    local foundMergedCard = false
+    for _, st in ipairs(mergedRes.steps) do
+        if st.rxpbq and st.rxpbq.mergedQuestIds and #st.rxpbq.mergedQuestIds >= 2 then
+            foundMergedCard = true
+            assert(st.title and st.title:find("Woven Hub Step"), "Expected Woven Hub Step title")
+        end
+    end
+    assert(foundMergedCard, "Expected at least one consolidated Woven Hub Step")
+end)
+
+RunTest("`.fp` / `.home` Tie-Breaker places town-hub woven errands AFTER grabbing Flight Path", function()
+    local fpGuide = {
+        key = "Forever||FP Test",
+        group = "Forever",
+        name = "FP Test",
+        steps = {
+            MakeStep(501, { ".goto 1426,10,10", ".fp >> Get Kharanos Flight Path" }),
+            MakeStep(502, { ".goto 1426,10,10", ">>Visit Innkeeper" }),
+            MakeStep(503, { ".goto 1426,50,10", ".accept 8004 >> Accept Parcel Receipt" }),
+        },
+    }
+    local fpRes = mockRxp.ProcessGuideTable(fpGuide)
+    local fpIdx, wovenIdx
+    for idx, st in ipairs(fpRes.steps) do
+        if st.stepId == 501 then fpIdx = idx end
+        if BQ.StepContainsQuest(st, 8003) then wovenIdx = idx end
+    end
+    assert(fpIdx and wovenIdx and wovenIdx > fpIdx,
+        string.format("Expected woven hub errand (%s) placed AFTER .fp step (%s)", tostring(wovenIdx), tostring(fpIdx)))
+end)
+
+RunTest("Bag Item Check weaves owned quest-starter item as 0-yd `.use`, while RNG Drop Guard skips unowned world-drops", function()
+    local dropGuide = {
+        key = "Forever||Drop Test",
+        group = "Forever",
+        name = "Drop Test",
+        steps = {
+            MakeStep(601, { ".goto 1426,50,10", ".turnin -8601 >> Turn in Furlbrow's Deed", ".accept 8603 >> Accept Rescue OOX-17/TN!" }),
+        },
+    }
+    -- Put Westfall Deed (9010) in bags, leave OOX beacon (9011) NOT in bags!
+    bagItemCounts[9010] = 1
+    bagItemCounts[9011] = 0
+    BQ.Adapter:InvalidateCache()
+
+    local dropRes = mockRxp.ProcessGuideTable(dropGuide)
+    bagItemCounts[9010] = nil
+
+    local usedBagDeed = false
+    local woveRngBeacon = false
+    for _, st in ipairs(dropRes.steps) do
+        if BQ.StepContainsQuest(st, 8601) then
+            for _, el in ipairs(st.elements) do
+                if el.tag == "use" and el.itemId == 9010 then usedBagDeed = true end
+            end
+        end
+        if BQ.StepContainsQuest(st, 8602) then woveRngBeacon = true end
+    end
+    assert(usedBagDeed, "Expected owned Westfall Deed in bags to synthesize instant .use 9010 step")
+    assert(not woveRngBeacon, "Expected unowned 12-mob RNG world-drop starter 8602 to be skipped")
+end)
+
+RunTest("Class Quest detection flags Warrior class quest (-81) and boosts priority", function()
+    assert(BQ.Adapter:IsPlayerClassQuest(9101), "Expected 9101 (zoneOrSort -81) detected as Warrior Class Quest")
+    assert(not BQ.Adapter:IsPlayerClassQuest(1001), "Regular quest 1001 must not be flagged as Class Quest")
+end)
+
+RunTest("Power-Spike Excursion (`Go Now ↩`) chains multi-part Class Quest + Optimal Return step and cancels cleanly", function()
+    if BQ.drawerFrame then BQ.drawerFrame:Hide() end
+    BQ:HandleSlashCommand("reset")
+    BQ.ExcursionManager:ResetCache()
+
+    -- Simulate being mid-guide at Step 3 (stepId 103) when Class Quest 9101 -> 9102 is unlocked!
+    mockRxp.currentGuideSource = testGuide
+    mockRxp.currentGuide = mockRxp.ProcessGuideTable(testGuide)
+    mockRxp.GetGuideProgress = function() return 3, 103 end
+
+    assert(BQ.ExcursionManager.pendingMilestone and BQ.ExcursionManager.pendingMilestone.rootQuestId == 9101,
+        "Expected Warrior Class Chain 9101 -> 9102 detected as pending milestone")
+    assert(BQ.milestonePopup and BQ.milestonePopup:IsShown(), "Expected compact Milestone Popup shown beside RXP")
+
+    -- Click `Go Now ↩`!
+    lastSetStepArg = nil
+    local started = BQ.ExcursionManager:StartExcursion(9101)
+    assert(started, "Expected StartExcursion(9101) to succeed")
+
+    local saw9101, saw9102, sawReturn, anchorPos, returnPos
+    for idx, st in ipairs(mockRxp.currentGuide.steps) do
+        if st.rxpbqExcursion and st.rxpbq then
+            if st.rxpbq.stage == "return" then
+                sawReturn = idx
+                returnPos = idx
+            elseif st.rxpbq.questId == 9101 then
+                saw9101 = saw9101 or idx
+            elseif st.rxpbq.questId == 9102 then
+                saw9102 = saw9102 or idx
+            end
+        end
+        if st.stepId == 103 then anchorPos = idx end
+    end
+
+    assert(saw9101 and saw9102 and sawReturn, "Expected full multi-part Class Chain (9101 -> 9102) + Optimal Return step")
+    assert(saw9101 < saw9102 and saw9102 < returnPos and returnPos < anchorPos,
+        "Expected Excursion + Return step placed immediately before paused guide step 103")
+    assert(lastSetStepArg ~= nil, "Expected RXP SetStep jumped to Excursion start")
+
+    -- Cancel Excursion -> snaps right back to stepId 103!
+    lastSetStepArg = nil
+    BQ.ExcursionManager:CancelExcursion()
+    mockRxp.GetGuideProgress = function() return 1, nil end
+    assert(BQ.ExcursionManager:GetActiveExcursion() == nil, "Expected activeExcursion cleared")
+    assert(mockRxp.currentGuide.steps[lastSetStepArg].stepId == 103, "Expected RXP SetStep restored directly onto anchor stepId 103")
+end)
+
+RunTest("Quiet Mid-Session Auto-Sync reloads ONLY on tracked quests and ignores unrelated quests", function()
+    mockRxp.currentGuideSource = testGuide
+    mockRxp.currentGuide = mockRxp.ProcessGuideTable(testGuide)
+
+    local reloadCount = 0
+    local origReload = mockRxp.ReloadGuide
+    mockRxp.ReloadGuide = function(selfRxp, ...)
+        reloadCount = reloadCount + 1
+        return origReload(selfRxp, ...)
+    end
+
+    assert(registeredEvents["QUEST_ACCEPTED"], "Expected QUEST_ACCEPTED listener registered")
+    -- Unrelated quest #99999 -> must NOT reload!
+    registeredEvents["QUEST_ACCEPTED"]("QUEST_ACCEPTED", 1, 99999)
+    assert(reloadCount == 0, "Unrelated quest accept must NOT trigger guide reload")
+
+    -- Tracked prerequisite quest #1001 -> MUST reload cleanly!
+    registeredEvents["QUEST_ACCEPTED"]("QUEST_ACCEPTED", 1, 1001)
+    assert(reloadCount == 1, "Tracked quest 1001 accept must trigger silent guide refresh")
+
+    mockRxp.ReloadGuide = origReload
+end)
+
+RunTest("Skyborne Level 10 Druid (`94006 -> 94638`, 64-bit race mask) triggers Excursion prompt even when guide schedules it steps later, and rejects Night Elf `5921`", function()
+    -- Simulate Alliance Skyborne Druid at Level 10!
+    local prevLevel = playerLevel
+    local prevUnitClass = _G.UnitClass
+    playerLevel = 10
+    _G.UnitClass = function() return "Druid", "DRUID", 11 end
+
+    -- Skyborne Alliance flag = 2^32 = 4294967296
+    local skyborneFlag = 4294967296
+    local skyborneFlagX2 = skyborneFlag * 2
+    BQ.Adapter.QuestiePlayer = {
+        HasRequiredRace = function(reqRaces)
+            return (not reqRaces) or (reqRaces == 0) or ((reqRaces % skyborneFlagX2) >= skyborneFlag)
+        end,
+        HasRequiredClass = function(reqClasses)
+            local druidFlag = 1024 -- 2^10
+            return (not reqClasses) or (reqClasses == 0) or ((reqClasses % (druidFlag * 2)) >= druidFlag)
+        end,
+    }
+
+    -- Night Elf only Moonglade (requiredRaces = 8) vs Skyborne Bear Form (requiredRaces = 12884901888)
+    MOCK_QUESTS[5921] = {
+        name = "Moonglade",
+        requiredLevel = 10,
+        questLevel = 10,
+        requiredRaces = 8,
+        requiredClasses = 1024,
+        zoneOrSort = -263,
+        startedBy = { { 101 } },
+        finishedBy = { { 101 } },
+        xp = 420,
+    }
+    MOCK_QUESTS[94006] = {
+        name = "The Great Ursera Spirit",
+        requiredLevel = 10,
+        questLevel = 10,
+        requiredRaces = 12884901888,
+        requiredClasses = 1024,
+        zoneOrSort = -263,
+        nextQuestInChain = 94638,
+        startedBy = { { 103 } },
+        finishedBy = { { 108 } },
+        xp = 850,
+    }
+    MOCK_QUESTS[94638] = {
+        name = "Strength and Mercy",
+        requiredLevel = 10,
+        questLevel = 10,
+        requiredRaces = 12884901888,
+        requiredClasses = 1024,
+        zoneOrSort = -263,
+        preQuestSingle = { 94006 },
+        startedBy = { { 108 } },
+        objectives = { { { 102, "Ur'endra slain", 1 } } },
+        finishedBy = { { 108 } },
+        xp = 1250,
+    }
+    BQ.Adapter.QuestieDB.QuestPointers[5921] = true
+    BQ.Adapter.QuestieDB.QuestPointers[94006] = true
+    BQ.Adapter.QuestieDB.QuestPointers[94638] = true
+
+    BQ:HandleSlashCommand("reset")
+    BQ.Adapter:InvalidateCache()
+    if BQ.drawerFrame then BQ.drawerFrame:Hide() end
+
+    -- Skyborne guide where player is at Step 1 grinding bandits, and `.accept 94006` is way later at Step 8!
+    local skyborneGuide = {
+        key = "Forever||09-13 Zephras Isle",
+        group = "RestedXP Forever Dungeon Guide (A)",
+        name = "09-13 Zephras Isle",
+        steps = {
+            MakeStep(701, { ".goto 1426,10,10", ">>Kill Bandits" }),
+            MakeStep(702, { ".goto 1426,12,10", ">>More Bandits" }),
+            MakeStep(703, { ".goto 1426,15,10", ">>Escort Aamelia" }),
+            MakeStep(704, { ".goto 1426,18,10", ">>Deliver the News" }),
+            MakeStep(705, { ".goto 1426,20,10", ">>Vendor in Valanaar" }),
+            MakeStep(706, { ".goto 1426,22,10", ">>Equip Greatstaff" }),
+            MakeStep(707, { ".goto 1426,25,10", ">>Buy Milk" }),
+            MakeStep(708, { ".goto 1426,50,10", ".accept 94006 >> Accept The Great Ursera Spirit" }),
+        },
+    }
+    mockRxp.currentGuideSource = skyborneGuide
+    mockRxp.currentGuide = mockRxp.ProcessGuideTable(skyborneGuide)
+
+    assert(not BQ.Adapter:IsPlayerClassQuest(5921), "Night Elf quest 5921 must be rejected for Skyborne Druid")
+    assert(BQ.Adapter:IsPlayerClassQuest(94006), "Skyborne Druid quest 94006 must match")
+
+    local ms = BQ.ExcursionManager.pendingMilestone
+    assert(ms and ms.rootQuestId == 94006 and ms.chainCount == 2,
+        "Expected Skyborne Bear Form chain 94006 -> 94638 prompted even though guide has it 7 steps later!")
+
+    -- Restore globals
+    playerLevel = prevLevel
+    _G.UnitClass = prevUnitClass
+    BQ.Adapter.QuestiePlayer = nil
+    MOCK_QUESTS[5921], MOCK_QUESTS[94006], MOCK_QUESTS[94638] = nil, nil, nil
+    BQ.Adapter.QuestieDB.QuestPointers[5921] = nil
+    BQ.Adapter.QuestieDB.QuestPointers[94006] = nil
+    BQ.Adapter.QuestieDB.QuestPointers[94638] = nil
+    BQ.Adapter:InvalidateCache()
+end)
+
+RunTest("ChapterBridge detects Lv28 outleveling `25-27` guide, skips `27-28` to recommend `28-30`, and separates Safe-to-Abandon filler from Must-Finish turn-ins/FPs/pre-reqs", function()
+    local prevLvl = playerLevel
+    playerLevel = 28
+
+    -- Quests for Chapter Bridge test:
+    -- 9501 = Incomplete standalone Lv24 filler in Quest Log -> Safe to Abandon!
+    -- 9502 = 100%-complete quest in Quest Log -> Must-Finish Ready Turn-In!
+    -- 9503 = Unstarted prerequisite in 25-27 needed by 9504 in 28-30 -> Must-Finish Pre-Req!
+    MOCK_QUESTS[9501] = {
+        name = "Wetlands Crocolisk Skins",
+        requiredLevel = 20,
+        questLevel = 24,
+        startedBy = { { 101 } },
+        objectives = { { { 102, "Crocolisk Skin", 8 } } },
+        finishedBy = { { 101 } },
+        xp = 1350,
+    }
+    MOCK_QUESTS[9502] = {
+        name = "Report to Menethil",
+        requiredLevel = 22,
+        questLevel = 25,
+        startedBy = { { 101 } },
+        finishedBy = { { 101 } },
+        xp = 1650,
+    }
+    MOCK_QUESTS[9503] = {
+        name = "The Missing Diplomat Pt 1",
+        requiredLevel = 24,
+        questLevel = 27,
+        startedBy = { { 101 } },
+        finishedBy = { { 103 } },
+        xp = 1950,
+    }
+    MOCK_QUESTS[9504] = {
+        name = "The Missing Diplomat Pt 2",
+        requiredLevel = 26,
+        questLevel = 29,
+        preQuestSingle = { 9503 },
+        startedBy = { { 103 } },
+        finishedBy = { { 103 } },
+        xp = 2450,
+    }
+    for _, qid in ipairs({ 9501, 9502, 9503, 9504 }) do
+        BQ.Adapter.QuestieDB.QuestPointers[qid] = true
+    end
+
+    activeQuests[9501] = true
+    activeQuests[9502] = true
+    completeObjectives[9502] = true
+
+    mockRxp.guides["Forever||27-28 Redridge"] = {
+        key = "Forever||27-28 Redridge",
+        group = "Forever",
+        name = "27-28 Redridge",
+        next = "Forever\\28-30 Duskwood",
+        steps = {
+            MakeStep(810, { ".goto 1426,15,10", ">>Redridge filler" }),
+        },
+    }
+    mockRxp.guides["Forever||28-30 Duskwood"] = {
+        key = "Forever||28-30 Duskwood",
+        group = "Forever",
+        name = "28-30 Duskwood",
+        steps = {
+            MakeStep(820, { ".goto 1426,50,10", ".accept 9504 >> Accept The Missing Diplomat Pt 2" }),
+        },
+    }
+
+    local outleveledGuide = {
+        key = "Forever||25-27 Wetlands",
+        group = "Forever",
+        name = "25-27 Wetlands",
+        next = "Forever\\27-28 Redridge",
+        steps = {
+            MakeStep(801, { ".goto 1426,10,10", ">>Grind Young Wetlands Crocolisks" }),
+            MakeStep(802, { ".goto 1426,12,10", ">>Grind Fen Creepers" }),
+            MakeStep(803, { ".goto 1426,10,10", ".fp >> Get Menethil Harbor Flight Path" }),
+            MakeStep(804, { ".goto 1426,20,10", ">>More outleveled filler" }),
+        },
+    }
+
+    BQ:HandleSlashCommand("reset")
+    BQ.Adapter:InvalidateCache()
+    mockRxp.currentGuideSource = outleveledGuide
+    mockRxp.currentGuide = mockRxp.ProcessGuideTable(outleveledGuide)
+
+    local stepCoords = BQ.RoutePlanner:BuildStepCoordinateMap(mockRxp.currentGuide)
+    local eval = BQ.ChapterBridge:EvaluateBridge(mockRxp.currentGuide, 1, stepCoords, nil)
+
+    assert(eval and eval.isOutleveled, "Expected Lv28 player detected as outleveling 25-27 Wetlands")
+    assert(eval.hopIndex == 2 and eval.targetInfo.name == "28-30 Duskwood",
+        "Expected ChapterBridge to skip 27-28 and recommend 28-30 Duskwood, got " .. tostring(eval.targetInfo and eval.targetInfo.name))
+    assert(#eval.abandonList == 1 and eval.abandonList[1].questId == 9501,
+        "Expected incomplete filler 9501 marked Safe to Abandon")
+    assert(#eval.missedFPs == 1, "Expected Menethil Harbor .fp Flight Path preserved in Bridge wrap-up")
+
+    local sawTurnin9502, sawPrereq9503 = false, false
+    for _, wq in ipairs(eval.wrapUpQuests) do
+        if wq.questId == 9502 and wq.kind == "READY_TURNIN" then sawTurnin9502 = true end
+        if wq.questId == 9503 and wq.kind == "NEXT_PREREQ" then sawPrereq9503 = true end
+    end
+    assert(sawTurnin9502, "Expected 100%-complete quest 9502 kept as READY_TURNIN")
+    assert(sawPrereq9503, "Expected Duskwood prerequisite 9503 pulled into Bridge wrap-up")
+
+    -- Test activating Interim Bridge Route, UI Bridge tab, 1-click AbandonSafeQuests, and CancelBridge!
+    local started = BQ.ChapterBridge:StartBridge(2)
+    assert(started and BQ.ChapterBridge:GetActiveBridge() ~= nil, "Expected Interim Bridge activated")
+
+    local sawAbandonStep, sawFpStep, sawNextStep = false, false, false
+    for _, st in ipairs(mockRxp.currentGuide.steps) do
+        if st.rxpbqBridge and st.rxpbq then
+            if st.rxpbq.stage == "abandon" then sawAbandonStep = true end
+            if st.rxpbq.stage == "fp" then sawFpStep = true end
+            if st.rxpbq.stage == "bridge_next" then sawNextStep = true end
+        end
+    end
+    assert(sawAbandonStep and sawFpStep and sawNextStep, "Expected Interim Bridge guide to contain .abandon, .fp, and .next transition steps")
+
+    BQ:ToggleInspector(true, "bridge")
+    assert(BQ.activeDrawerTab == "bridge", "Expected Bridge tab rendered in drawer")
+
+    local dropped = BQ.ChapterBridge:AbandonSafeQuests(outleveledGuide)
+    assert(dropped == 1 and not activeQuests[9501] and activeQuests[9502],
+        "Expected AbandonSafeQuests to drop filler 9501 while keeping complete 9502!")
+
+    BQ.ChapterBridge:CancelBridge()
+    assert(BQ.ChapterBridge:GetActiveBridge() == nil, "Expected CancelBridge to clear activeBridge")
+
+    -- Clean up test state
+    playerLevel = prevLvl
+    activeQuests[9501], activeQuests[9502] = nil, nil
+    completeObjectives[9502] = nil
+    for _, qid in ipairs({ 9501, 9502, 9503, 9504 }) do
+        MOCK_QUESTS[qid] = nil
+        BQ.Adapter.QuestieDB.QuestPointers[qid] = nil
+    end
+    BQ.Adapter:InvalidateCache()
 end)
 
 print(string.format("\nALL %d TEST SUITES PASSED SUCCESSFULLY!", passed))

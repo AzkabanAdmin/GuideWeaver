@@ -1,6 +1,6 @@
 param(
     [string]$WowAddOnsPath = "",
-    [string]$AddonFolderName = "RXPBestQuest"
+    [string]$AddonFolderName = "GuideWeaver"
 )
 
 $ErrorActionPreference = "Stop"
@@ -25,6 +25,18 @@ if ([string]::IsNullOrWhiteSpace($WowAddOnsPath)) {
 
 if ([string]::IsNullOrWhiteSpace($WowAddOnsPath) -or -not (Test-Path $WowAddOnsPath)) {
     throw "Could not auto-detect WoW AddOns folder. Pass it explicitly: .\scripts\link-addon.ps1 -WowAddOnsPath 'X:\Path\To\World of Warcraft\_forever_\Interface\AddOns'"
+}
+
+# Clean up legacy RXPBestQuest junction if migrating to GuideWeaver
+if ($AddonFolderName -ne "RXPBestQuest") {
+    $LegacyLink = Join-Path $WowAddOnsPath "RXPBestQuest"
+    if (Test-Path $LegacyLink) {
+        $legItem = Get-Item $LegacyLink -Force
+        if ($legItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            Write-Host "Removing legacy junction '$LegacyLink'..." -ForegroundColor Yellow
+            $legItem.Delete()
+        }
+    }
 }
 
 $TargetLink = Join-Path $WowAddOnsPath $AddonFolderName

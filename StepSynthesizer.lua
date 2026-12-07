@@ -26,11 +26,15 @@ function StepSynthesizer:ComputeDeterministicStepId(questId, stage, subIdx)
     return 0x40000000 + ((questId or 0) * 16) + (STAGE_OFFSET[stage] or 0) + (subIdx or 0)
 end
 
-local WOVEN_ICON = "|TInterface/FriendsFrame/UI-FriendsFrame-Link:13:13:0:0|t"
+local WOVEN_ICON = "|TInterface/AddOns/GuideWeaver/Media/icon.png:13:13:0:0|t"
 local WOVEN_STEP_TITLE = WOVEN_ICON .. " |cff55ddffWoven Step|r"
+local WOVEN_HUB_TITLE = WOVEN_ICON .. " |cff55ddffWoven Hub Step|r"
+local EXCURSION_STEP_TITLE = WOVEN_ICON .. " |cff66ffccExcursion Step|r"
 
 local function BuildSubtleStepNote(task, candidate)
-    if candidate.isBreadcrumb and candidate.unlocksQuestName then
+    if candidate.isExcursion then
+        return fmt("%s |cff66ffccPower-Spike Excursion: %s|r", WOVEN_ICON, candidate.targetQuestName)
+    elseif candidate.isBreadcrumb and candidate.unlocksQuestName then
         return fmt("%s |cff88ccffBreadcrumb for %s|r", WOVEN_ICON, candidate.unlocksQuestName)
     elseif candidate.isDungeonPrep then
         return fmt("%s |cffcc88ffDungeon Prep: %s|r", WOVEN_ICON, candidate.targetQuestName)
@@ -142,6 +146,7 @@ function StepSynthesizer:SynthesizeStepsForTask(task, candidate, guide)
 
     local profile = addon.db and addon.db.profile or addon.DEFAULTS.profile
     local noteLine = profile.showStepNote and BuildSubtleStepNote(task, candidate) or nil
+    local stepTitle = profile.showStepNote and (candidate.isExcursion and EXCURSION_STEP_TITLE or WOVEN_STEP_TITLE) or nil
     local results = {}
 
     -- 1. Try RXP-authored step template first
@@ -149,7 +154,7 @@ function StepSynthesizer:SynthesizeStepsForTask(task, candidate, guide)
     if authored then
         if task.stage == "accept" and authored.accept then
             local step = {
-                title = profile.showStepNote and WOVEN_STEP_TITLE or nil,
+                title = stepTitle,
                 elements = {},
                 stepId = self:ComputeDeterministicStepId(task.questId, "accept", 0),
                 rxpbq = { questId = task.questId, targetQuestId = candidate.targetQuestId, stage = "accept" },
@@ -160,7 +165,7 @@ function StepSynthesizer:SynthesizeStepsForTask(task, candidate, guide)
             end
         elseif task.stage == "turnin" and authored.turnin then
             local step = {
-                title = profile.showStepNote and WOVEN_STEP_TITLE or nil,
+                title = stepTitle,
                 elements = {},
                 stepId = self:ComputeDeterministicStepId(task.questId, "turnin", 0),
                 rxpbq = { questId = task.questId, targetQuestId = candidate.targetQuestId, stage = "turnin" },
@@ -172,7 +177,7 @@ function StepSynthesizer:SynthesizeStepsForTask(task, candidate, guide)
         elseif task.stage == "complete" and authored.complete and #authored.complete > 0 then
             for subIdx, tmpl in ipairs(authored.complete) do
                 local step = {
-                    title = profile.showStepNote and WOVEN_STEP_TITLE or nil,
+                    title = stepTitle,
                     elements = {},
                     stepId = self:ComputeDeterministicStepId(task.questId, "complete", subIdx - 1),
                     rxpbq = { questId = task.questId, targetQuestId = candidate.targetQuestId, stage = "complete" },
@@ -201,6 +206,10 @@ function StepSynthesizer:SynthesizeStepsForTask(task, candidate, guide)
             tinsert(lines, fmt(">>|Tinterface/worldmap/chatbubble_64grey.blp:20|tTalk to |cRXP_FRIENDLY_%s|r", loc.name))
             tinsert(lines, fmt(".accept %d >> Accept %s", task.questId, qName))
             tinsert(lines, fmt(".target %s", loc.name))
+        elseif loc and loc.kind == "item_in_bags" and loc.id then
+            tinsert(lines, fmt(">>Use |cRXP_LOOT_[%s]|r in your bags to start the quest", loc.itemName or "Quest Item"))
+            tinsert(lines, fmt(".use %d", loc.id))
+            tinsert(lines, fmt(".accept %d >> Accept %s", task.questId, qName))
         elseif loc and loc.kind == "item" and loc.id then
             if loc.name then
                 tinsert(lines, fmt(">>Kill |cRXP_ENEMY_%s|r and loot |cRXP_LOOT_[%s]|r to start the quest", loc.name, loc.itemName or "Quest Item"))
@@ -266,7 +275,7 @@ function StepSynthesizer:SynthesizeStepsForTask(task, candidate, guide)
     end
 
     local step = {
-        title = profile.showStepNote and WOVEN_STEP_TITLE or nil,
+        title = stepTitle,
         elements = {},
         stepId = self:ComputeDeterministicStepId(task.questId, task.stage, 0),
         rxpbq = {
@@ -283,4 +292,129 @@ function StepSynthesizer:SynthesizeStepsForTask(task, candidate, guide)
     end
 
     return results
+end
+
+local function ExtractStepPrimaryCoord(step)
+    if not step or type(step.elements) ~= "table" then return nil end
+    for _, el in ipairs(step.elements) do
+        if el.wx and el.wy then
+            return { wx = el.wx, wy = el.wy, instance = el.instance, zone = el.zone, x = el.x, y = el.y }
+        end
+    end
+    return nil
+end
+
+local function IsHubMergeableStep(step)
+    if not (step and step.rxpbq and not step.rxpbqExcursion) then return false end
+    local stg = step.rxpbq.stage
+    return stg == "accept" or stg == "turnin"
+end
+
+-- Consolidates adjacent woven `accept` / `turnin` steps at the same slot & hub (`<= 45 yds`)
+-- into a single clean `Woven Hub Step`, deduplicating repeated NPC dialogue/goto headers.
+function StepSynthesizer:MergeSameHubSteps(stepsAtSlot)
+    local profile = addon.db and addon.db.profile or addon.DEFAULTS.profile
+    if profile.mergeHubSteps == false or type(stepsAtSlot) ~= "table" or #stepsAtSlot <= 1 then
+        return stepsAtSlot
+    end
+
+    local merged = {}
+    local i = 1
+    while i <= #stepsAtSlot do
+        local base = stepsAtSlot[i]
+        local baseCoord = IsHubMergeableStep(base) and ExtractStepPrimaryCoord(base) or nil
+
+        if not baseCoord then
+            tinsert(merged, base)
+            i = i + 1
+        else
+            local group = { base }
+            local j = i + 1
+            while j <= #stepsAtSlot do
+                local nxt = stepsAtSlot[j]
+                local nxtCoord = IsHubMergeableStep(nxt) and ExtractStepPrimaryCoord(nxt) or nil
+                if nxtCoord then
+                    local d = addon.Adapter:WorldDistance(
+                        baseCoord.wx, baseCoord.wy, baseCoord.instance,
+                        nxtCoord.wx, nxtCoord.wy, nxtCoord.instance
+                    )
+                    if d <= 45 then
+                        tinsert(group, nxt)
+                        j = j + 1
+                    else
+                        break
+                    end
+                else
+                    break
+                end
+            end
+
+            if #group == 1 then
+                tinsert(merged, base)
+            else
+                local combined = {
+                    title = profile.showStepNote and WOVEN_HUB_TITLE or nil,
+                    elements = {},
+                    stepId = base.stepId,
+                    rxpbq = {
+                        questId = base.rxpbq.questId,
+                        targetQuestId = base.rxpbq.targetQuestId,
+                        stage = base.rxpbq.stage,
+                        mergedQuestIds = {},
+                        mergedTargetIds = {},
+                        stagesByQuest = {},
+                    },
+                }
+
+                local seenDialogue = {}
+                local lastGotoCoord = nil
+                local noteLines = {}
+
+                for _, srcStep in ipairs(group) do
+                    tinsert(combined.rxpbq.mergedQuestIds, srcStep.rxpbq.questId)
+                    tinsert(combined.rxpbq.mergedTargetIds, srcStep.rxpbq.targetQuestId)
+                    combined.rxpbq.stagesByQuest[srcStep.rxpbq.questId] = srcStep.rxpbq.stage
+
+                    for _, el in ipairs(srcStep.elements or {}) do
+                        if el.rxpbqNote then
+                            noteLines[#noteLines + 1] = el
+                        elseif (el.tag == "goto" or el.tag == "groundgoto") and el.wx and el.wy then
+                            local isSameSpot = lastGotoCoord and (addon.Adapter:WorldDistance(
+                                lastGotoCoord.wx, lastGotoCoord.wy, lastGotoCoord.instance,
+                                el.wx, el.wy, el.instance
+                            ) <= 8)
+                            if not isSameSpot then
+                                lastGotoCoord = el
+                                el.step = combined
+                                tinsert(combined.elements, el)
+                            end
+                        elseif el.textOnly and el.text and not el.tag then
+                            if not seenDialogue[el.text] then
+                                seenDialogue[el.text] = true
+                                el.step = combined
+                                tinsert(combined.elements, el)
+                            end
+                        else
+                            el.step = combined
+                            tinsert(combined.elements, el)
+                        end
+                    end
+                end
+
+                -- Keep a single concise summary note at the bottom of the merged hub step
+                if #noteLines > 0 then
+                    local summaryNote = noteLines[1]
+                    summaryNote.text = fmt("%s |cff88ccffWoven hub stop (%d quests)|r", WOVEN_ICON, #group)
+                    summaryNote.step = combined
+                    tinsert(combined.elements, summaryNote)
+                end
+
+                tinsert(merged, combined)
+            end
+
+            i = j
+        end
+    end
+
+    return merged
 end

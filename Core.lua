@@ -8,10 +8,12 @@ if AceAddon then
 else
     addon = ns or {}
 end
+_G.GuideWeaver = addon
 _G.RXPBestQuest = addon
 
-addon.name = addonName
-addon.version = "1.1.0"
+addon.name = addonName or "GuideWeaver"
+addon.displayTitle = "GuideWeaver"
+addon.version = "1.3.0"
 addon.previewStockMode = false
 
 local pairs, ipairs, type, tonumber, tostring = pairs, ipairs, type, tonumber, tostring
@@ -43,6 +45,13 @@ addon.DEFAULTS = {
         preferAuthoredSteps = true,      -- Prefer steps authored in other RXP guides when available
         showRXPBadge = true,             -- Show small status button on RXPFrame
         showIdleTab = true,              -- Keep subtle mini-tab accessible even when 0 chains woven
+        badgeCorner = "AUTO",            -- "AUTO" | "TOPRIGHT" | "TOPLEFT" | "BOTTOMRIGHT" | "BOTTOMLEFT"
+        mergeHubSteps = true,            -- Consolidate same-hub woven accept/turnin steps into one card
+        milestonePopupMode = "popup",    -- "popup" | "badge" | "off" (Class / Power-Spike unlock prompt)
+        outlevelPopupMode = "popup",     -- "popup" | "badge" | "off" (Outleveled guide Chapter Bridge prompt)
+        outlevelBuffer = 1,              -- Levels above guide maxLevel before suggesting Chapter Bridge (1..4)
+        classQuestBonusMultiplier = 1.85,-- Extra priority multiplier for Class Quest chains
+        penalizeRngDropStarters = true,  -- Avoid sending player to grind low-rate RNG item starters not in bags
         alertImportantSkips = true,      -- Alert when a far/skipped chain forfeits important rewards/follow-ups
         inlineImportantSkipNote = true,  -- Add non-blocking warning note on the affected guide step
         chatAlertImportantSkips = true,  -- Print one-line heads-up in chat when an important chain is skipped
@@ -53,8 +62,12 @@ addon.DEFAULTS = {
         forcedQuests = {},               -- [questId] = true
         ignoredQuests = {},              -- [questId] = true
         dismissedAlerts = {},            -- [questId] = true
+        dismissedMilestones = {},        -- [questId] = true (milestone popup dismissed)
+        dismissedBridges = {},           -- [guideKey] = true (outlevel prompt dismissed for guide)
         approvedGuides = {},             -- [guideKey] = { [targetQuestId] = true } (prompt mode)
         queuedDungeonQuests = {},        -- [dungeonQuestId] = true (Dungeon Prep queue)
+        activeExcursion = nil,           -- { rootQuestId, anchorGuideKey, anchorStepId, returnLoc }
+        activeBridge = nil,              -- { sourceGuideKey, anchorStepId, targetGroup, targetName, hopIndex }
     },
 }
 
@@ -76,7 +89,7 @@ function addon:Notify(fmtStr, ...)
     if self.Print then
         self:Print(ok and msg or tostring(fmtStr))
     elseif _G.DEFAULT_CHAT_FRAME then
-        _G.DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffRXP Best Quest:|r " .. (ok and msg or tostring(fmtStr)))
+        _G.DEFAULT_CHAT_FRAME:AddMessage("|cff00ccffGuideWeaver:|r " .. (ok and msg or tostring(fmtStr)))
     end
 end
 
@@ -102,7 +115,7 @@ function addon:SafeCall(label, fn, ...)
         local now = _G.GetTime and _G.GetTime() or 0
         if self.errorCounts[label] == 1 or (now - lastErrorReport > 60 and self.db and self.db.profile and self.db.profile.debug) then
             lastErrorReport = now
-            self:Notify("|cffff6666Safely bypassed internal error in %s (guide preserved). Enable debug in /rxpbq config for details.|r", label)
+            self:Notify("|cffff6666Safely bypassed internal error in %s (guide preserved). Enable debug in /gw config for details.|r", label)
             self:Debug("Error in %s: %s", label, tostring(r1))
         end
         return false, r1
@@ -125,6 +138,9 @@ function Adapter:InvalidateCache()
     end
     if addon.DungeonPrep then
         addon.DungeonPrep:ResetCache()
+    end
+    if addon.ExcursionManager then
+        addon.ExcursionManager:ResetCache()
     end
 end
 
@@ -163,6 +179,10 @@ function Adapter:Bind()
         if not self.QuestieProfessions then
             local ok, mod = pcall(QL.ImportModule, QL, "QuestieProfessions")
             if ok and mod then self.QuestieProfessions = mod end
+        end
+        if not self.QuestiePlayer then
+            local ok, mod = pcall(QL.ImportModule, QL, "QuestiePlayer")
+            if ok and mod then self.QuestiePlayer = mod end
         end
     end
 
@@ -210,6 +230,122 @@ function Adapter:GetPlayerFaction()
     return (self.rxp and self.rxp.player and self.rxp.player.faction) or "Alliance"
 end
 
+local CLASS_SORT_FALLBACK = {
+    WARLOCK     = -61,
+    WARRIOR     = -81,
+    SHAMAN      = -82,
+    PALADIN     = -141,
+    MAGE        = -161,
+    ROGUE       = -162,
+    HUNTER      = -261,
+    PRIEST      = -262,
+    DRUID       = -263,
+    DEATHKNIGHT = -372,
+}
+
+function Adapter:GetPlayerClassInfo()
+    if _G.UnitClass then
+        local locName, classToken, classId = _G.UnitClass("player")
+        if classToken then
+            return classToken, classId, locName or classToken
+        end
+    end
+    local rxpClass = self.rxp and self.rxp.player and self.rxp.player.class
+    return rxpClass or "WARRIOR", 1, rxpClass or "Warrior"
+end
+
+function Adapter:HasRequiredRace(requiredRaces)
+    if not requiredRaces or requiredRaces == 0 then
+        return true
+    end
+    if self.QuestiePlayer and type(self.QuestiePlayer.HasRequiredRace) == "function" then
+        local ok, res = pcall(self.QuestiePlayer.HasRequiredRace, requiredRaces)
+        if ok then return res and true or false end
+    end
+    local qdb = self.QuestieDB
+    if qdb and type(qdb.CheckRace) == "function" then
+        local ok, res = pcall(qdb.CheckRace, requiredRaces)
+        if ok then return res and true or false end
+    end
+    if qdb and qdb.raceKeys then
+        local faction = self:GetPlayerFaction()
+        if faction == "Alliance" and qdb.raceKeys.ALL_HORDE and requiredRaces == qdb.raceKeys.ALL_HORDE then
+            return false
+        elseif faction == "Horde" and qdb.raceKeys.ALL_ALLIANCE and requiredRaces == qdb.raceKeys.ALL_ALLIANCE then
+            return false
+        end
+    end
+    return true
+end
+
+function Adapter:HasRequiredClass(requiredClasses)
+    if not requiredClasses or requiredClasses == 0 then
+        return true
+    end
+    if self.QuestiePlayer and type(self.QuestiePlayer.HasRequiredClass) == "function" then
+        local ok, res = pcall(self.QuestiePlayer.HasRequiredClass, requiredClasses)
+        if ok then return res and true or false end
+    end
+    local qdb = self.QuestieDB
+    if qdb and type(qdb.CheckClass) == "function" then
+        local ok, res = pcall(qdb.CheckClass, requiredClasses)
+        if ok then return res and true or false end
+    end
+    local _, classId = self:GetPlayerClassInfo()
+    if classId then
+        local flag = 2 ^ (classId - 1)
+        return ((requiredClasses % (flag * 2)) >= flag)
+    end
+    return true
+end
+
+function Adapter:IsPlayerClassQuest(questId)
+    local q = self:GetQuestData(questId)
+    if not q then return false end
+
+    -- Always verify race compatibility too if restricted
+    if q.requiredRaces and q.requiredRaces > 0 and not self:HasRequiredRace(q.requiredRaces) then
+        return false
+    end
+
+    local classToken = self:GetPlayerClassInfo()
+    local qdb = self.QuestieDB
+    local sortKey = (qdb and qdb.sortKeys and qdb.sortKeys[classToken]) or CLASS_SORT_FALLBACK[classToken]
+    if sortKey and q.zoneOrSort == sortKey then
+        return self:HasRequiredClass(q.requiredClasses)
+    end
+
+    -- Check single-class bitmask matching the player's class (using 64-bit safe arithmetic)
+    local rc = tonumber(q.requiredClasses) or 0
+    if rc > 0 then
+        local tmp = rc
+        while tmp > 1 and (tmp % 2 == 0) do tmp = tmp / 2 end
+        local isSingleClass = (tmp == 1)
+        if isSingleClass and self:HasRequiredClass(rc) then
+            return true
+        end
+    end
+
+    return false
+end
+
+function Adapter:PlayerHasItemInBags(itemId)
+    if not itemId or itemId <= 0 then return false end
+    if _G.C_Item and type(_G.C_Item.GetItemCount) == "function" then
+        local ok, cnt = pcall(_G.C_Item.GetItemCount, itemId, false)
+        if ok and type(cnt) == "number" and cnt > 0 then
+            return true
+        end
+    end
+    if type(_G.GetItemCount) == "function" then
+        local ok, cnt = pcall(_G.GetItemCount, itemId, false)
+        if ok and type(cnt) == "number" and cnt > 0 then
+            return true
+        end
+    end
+    return false
+end
+
 function Adapter:GetActiveQuestLogCount()
     if _G.C_QuestLog and type(_G.C_QuestLog.GetNumQuestLogEntries) == "function" then
         local ok, numShown, numQuests = pcall(_G.C_QuestLog.GetNumQuestLogEntries)
@@ -234,6 +370,90 @@ function Adapter:GetActiveQuestLogCount()
         end
     end
     return 0
+end
+
+function Adapter:GetActiveQuestIds()
+    local ids = {}
+    local seen = {}
+    if _G.C_QuestLog and type(_G.C_QuestLog.GetNumQuestLogEntries) == "function" and type(_G.C_QuestLog.GetInfo) == "function" then
+        local ok, numEntries = pcall(_G.C_QuestLog.GetNumQuestLogEntries)
+        if ok and type(numEntries) == "number" then
+            for i = 1, numEntries do
+                local okInfo, info = pcall(_G.C_QuestLog.GetInfo, i)
+                if okInfo and info and not info.isHeader and not info.isHidden and info.questID and info.questID > 0 then
+                    if not seen[info.questID] then
+                        seen[info.questID] = true
+                        tinsert(ids, info.questID)
+                    end
+                end
+            end
+            return ids
+        end
+    end
+    if type(_G.GetNumQuestLogEntries) == "function" and type(_G.GetQuestLogTitle) == "function" then
+        local ok, numEntries = pcall(_G.GetNumQuestLogEntries)
+        if ok and type(numEntries) == "number" then
+            for i = 1, numEntries do
+                local okT, _, _, _, isHeader, _, _, _, questID = pcall(_G.GetQuestLogTitle, i)
+                if okT and not isHeader and questID and questID > 0 and not seen[questID] then
+                    seen[questID] = true
+                    tinsert(ids, questID)
+                end
+            end
+        end
+    end
+    return ids
+end
+
+function Adapter:AbandonQuestById(questId)
+    questId = tonumber(questId)
+    if not questId or questId <= 0 or not self:IsOnQuest(questId) then
+        return false
+    end
+    if _G.C_QuestLog and type(_G.C_QuestLog.SetSelectedQuest) == "function"
+        and type(_G.C_QuestLog.SetAbandonQuest) == "function"
+        and type(_G.C_QuestLog.AbandonQuest) == "function"
+    then
+        local ok = pcall(function()
+            _G.C_QuestLog.SetSelectedQuest(questId)
+            _G.C_QuestLog.SetAbandonQuest()
+            _G.C_QuestLog.AbandonQuest()
+        end)
+        return ok
+    end
+    if type(_G.GetQuestLogIndexByID) == "function"
+        and type(_G.SelectQuestLogEntry) == "function"
+        and type(_G.SetAbandonQuest) == "function"
+        and type(_G.AbandonQuest) == "function"
+    then
+        local ok = pcall(function()
+            local idx = _G.GetQuestLogIndexByID(questId)
+            if idx and idx > 0 then
+                _G.SelectQuestLogEntry(idx)
+                _G.SetAbandonQuest()
+                _G.AbandonQuest()
+            end
+        end)
+        return ok
+    end
+    return false
+end
+
+function Adapter:LoadTargetGuide(guideGroup, guideName)
+    local rxp = self.rxp
+    if not (rxp and guideGroup and guideName) then return false end
+    if type(rxp.LoadGuideTable) == "function" then
+        local ok = pcall(rxp.LoadGuideTable, rxp, guideGroup, guideName)
+        if ok then return true end
+    end
+    if type(rxp.FetchGuide) == "function" and type(rxp.LoadGuide) == "function" then
+        local okF, g = pcall(rxp.FetchGuide, rxp, guideGroup, guideName)
+        if okF and g then
+            local okL = pcall(rxp.LoadGuide, rxp, g)
+            if okL then return true end
+        end
+    end
+    return false
 end
 
 function Adapter:GetMaxQuestLogSlots()
@@ -477,31 +697,13 @@ function Adapter:IsQuestIntrinsicallyEligible(questId)
         return false, "blacklisted_" .. tostring(qdb.autoBlacklist[questId])
     end
 
-    -- Race / Class check using Questie's own helpers if available, or bitmask fallback
-    if q.requiredRaces and q.requiredRaces > 0 then
-        if qdb and type(qdb.CheckRace) == "function" then
-            local ok, res = pcall(qdb.CheckRace, q.requiredRaces)
-            if ok and not res then return false, "wrong_race" end
-        elseif qdb and qdb.raceKeys then
-            local faction = self:GetPlayerFaction()
-            if faction == "Alliance" and qdb.raceKeys.ALL_HORDE and q.requiredRaces == qdb.raceKeys.ALL_HORDE then
-                return false, "wrong_faction"
-            elseif faction == "Horde" and qdb.raceKeys.ALL_ALLIANCE and q.requiredRaces == qdb.raceKeys.ALL_ALLIANCE then
-                return false, "wrong_faction"
-            end
-        end
+    -- Race / Class check using QuestiePlayer's 64-bit Skyborne-safe helpers
+    if q.requiredRaces and q.requiredRaces > 0 and not self:HasRequiredRace(q.requiredRaces) then
+        return false, "wrong_race"
     end
 
-    if q.requiredClasses and q.requiredClasses > 0 then
-        if qdb and type(qdb.CheckClass) == "function" then
-            local ok, res = pcall(qdb.CheckClass, q.requiredClasses)
-            if ok and not res then return false, "wrong_class" end
-        elseif _G.UnitClass and bit_band then
-            local _, _, classId = _G.UnitClass("player")
-            if classId and bit_band(q.requiredClasses, 2 ^ (classId - 1)) == 0 then
-                return false, "wrong_class"
-            end
-        end
+    if q.requiredClasses and q.requiredClasses > 0 and not self:HasRequiredClass(q.requiredClasses) then
+        return false, "wrong_class"
     end
 
     -- Exclusive quests: if any mutually exclusive quest is completed or active, this quest is locked
@@ -733,12 +935,34 @@ function Adapter:ResolveStarterInfo(questId, refPoint)
         end
     end
 
-    -- [3] = Item-drop starters
+    -- [3] = Item-drop starters (check player bags FIRST for instant 0-yd .use!)
     local itemIds = q.startedBy[3]
     if type(itemIds) == "table" then
         for _, itemId in ipairs(itemIds) do
             local item = self:GetItem(itemId)
+            local itemName = (item and item.name)
+                or (self.QuestieDB and self.QuestieDB.QueryItemSingle and select(2, pcall(self.QuestieDB.QueryItemSingle, itemId, "name")))
+                or ("Item #" .. tostring(itemId))
+
+            if self:PlayerHasItemInBags(itemId) then
+                local bagLoc = refPoint and {
+                    uiMapId = refPoint.uiMapId,
+                    areaId = refPoint.areaId,
+                    x = refPoint.x,
+                    y = refPoint.y,
+                    wx = refPoint.wx,
+                    wy = refPoint.wy,
+                    instance = refPoint.instance,
+                } or {}
+                bagLoc.kind = "item_in_bags"
+                bagLoc.id = itemId
+                bagLoc.itemName = itemName
+                bagLoc.inBags = true
+                return bagLoc
+            end
+
             if item and type(item.npcDrops) == "table" then
+                local dropMobCount = #item.npcDrops
                 for _, npcId in ipairs(item.npcDrops) do
                     local npc = self:GetNPC(npcId)
                     if npc and npc.spawns then
@@ -746,9 +970,11 @@ function Adapter:ResolveStarterInfo(questId, refPoint)
                         if loc then
                             loc.kind = "item"
                             loc.id = itemId
-                            loc.itemName = item.name
+                            loc.itemName = itemName
                             loc.mobId = npcId
                             loc.name = npc.name
+                            loc.dropMobCount = dropMobCount
+                            loc.isWorldDropStarter = (dropMobCount > 10)
                             return loc
                         end
                     end
@@ -941,19 +1167,21 @@ end
 function addon:OnInitialize()
     local AceDB = LibStub and LibStub("AceDB-3.0", true)
     if AceDB then
-        self.db = AceDB:New("RXPBestQuestDB", self.DEFAULTS, true)
-        self.charDb = AceDB:New("RXPBestQuestCharDB", { char = self.DEFAULTS.char })
+        self.db = AceDB:New("GuideWeaverDB", self.DEFAULTS, true)
+        self.charDb = AceDB:New("GuideWeaverCharDB", { char = self.DEFAULTS.char })
     else
-        _G.RXPBestQuestDB = _G.RXPBestQuestDB or { profile = self.DEFAULTS.profile }
-        _G.RXPBestQuestCharDB = _G.RXPBestQuestCharDB or { char = self.DEFAULTS.char }
-        self.db = _G.RXPBestQuestDB
-        self.charDb = _G.RXPBestQuestCharDB
+        _G.GuideWeaverDB = _G.GuideWeaverDB or { profile = self.DEFAULTS.profile }
+        _G.GuideWeaverCharDB = _G.GuideWeaverCharDB or { char = self.DEFAULTS.char }
+        self.db = _G.GuideWeaverDB
+        self.charDb = _G.GuideWeaverCharDB
     end
 
     if self.SetupSettings then
         self:SafeCall("SetupSettings", self.SetupSettings, self)
     end
     if self.RegisterChatCommand then
+        self:RegisterChatCommand("gw", "HandleSlashCommand")
+        self:RegisterChatCommand("guideweaver", "HandleSlashCommand")
         self:RegisterChatCommand("rxpbq", "HandleSlashCommand")
     end
 end
@@ -1106,6 +1334,34 @@ function addon:HandleSlashCommand(input)
         if self.ToggleInspector then
             self:ToggleInspector(true, "dungeons")
         end
+    elseif input == "status" or input == "diag" then
+        local ready = self.Adapter and self.Adapter:IsReady()
+        local rep = self.lastReport
+        local ms = self.ExcursionManager and self.ExcursionManager.pendingMilestone
+        local ccList = self.ExcursionManager and self.ExcursionManager.availableClassChains
+        local ccSummary = ms and string.format("%s (#%d)", tostring(ms.name), ms.rootQuestId)
+            or ((ccList and ccList[1]) and string.format("%s (#%d)", tostring(ccList[1].name), ccList[1].questId) or "None")
+        self:Notify("v%s | Ready=%s | ExcursionMgr=%s | Guide=%s | Woven=%d | ClassChain=%s",
+            tostring(self.version),
+            tostring(ready),
+            tostring(self.ExcursionManager ~= nil),
+            tostring(rep and rep.guideName or "None"),
+            tonumber(rep and rep.injectedCount or 0),
+            ccSummary)
+    elseif input == "return" or input == "cancel" then
+        if self.ChapterBridge and self.ChapterBridge:GetActiveBridge() then
+            self.ChapterBridge:CancelBridge()
+            self:Notify("Cancelled Chapter Bridge and restored your original guide.")
+        elseif self.ExcursionManager and self.ExcursionManager:GetActiveExcursion() then
+            self.ExcursionManager:CancelExcursion()
+            self:Notify("Ended Excursion and returned focus to your guide step.")
+        else
+            self:Notify("No active Excursion or Chapter Bridge running.")
+        end
+    elseif input == "bridge" or input == "next" or input == "skip" then
+        if self.ToggleInspector then
+            self:ToggleInspector(true, "bridge")
+        end
     elseif input == "stock" or input == "preview" then
         self:ToggleStockPreview()
         self:Notify(self.previewStockMode
@@ -1120,8 +1376,12 @@ function addon:HandleSlashCommand(input)
             self.charDb.char.forcedQuests = {}
             self.charDb.char.ignoredQuests = {}
             self.charDb.char.dismissedAlerts = {}
+            self.charDb.char.dismissedMilestones = {}
+            self.charDb.char.dismissedBridges = {}
             self.charDb.char.approvedGuides = {}
             self.charDb.char.queuedDungeonQuests = {}
+            self.charDb.char.activeExcursion = nil
+            self.charDb.char.activeBridge = nil
         end
         self.previewStockMode = false
         self:RequestGuideReload()

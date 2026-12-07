@@ -52,25 +52,12 @@ local function IsQuestCharacterCompatible(questId)
         return false
     end
 
-    if q.requiredRaces and q.requiredRaces > 0 then
-        if qdb and type(qdb.CheckRace) == "function" then
-            local ok, res = pcall(qdb.CheckRace, q.requiredRaces)
-            if ok and not res then return false end
-        elseif qdb and qdb.raceKeys then
-            local faction = Adapter:GetPlayerFaction()
-            if faction == "Alliance" and qdb.raceKeys.ALL_HORDE and q.requiredRaces == qdb.raceKeys.ALL_HORDE then
-                return false
-            elseif faction == "Horde" and qdb.raceKeys.ALL_ALLIANCE and q.requiredRaces == qdb.raceKeys.ALL_ALLIANCE then
-                return false
-            end
-        end
+    if q.requiredRaces and q.requiredRaces > 0 and not Adapter:HasRequiredRace(q.requiredRaces) then
+        return false
     end
 
-    if q.requiredClasses and q.requiredClasses > 0 then
-        if qdb and type(qdb.CheckClass) == "function" then
-            local ok, res = pcall(qdb.CheckClass, q.requiredClasses)
-            if ok and not res then return false end
-        end
+    if q.requiredClasses and q.requiredClasses > 0 and not Adapter:HasRequiredClass(q.requiredClasses) then
+        return false
     end
 
     return true

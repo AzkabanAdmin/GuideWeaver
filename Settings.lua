@@ -1,5 +1,5 @@
 local addonName, addon = ...
-addon = _G.RXPBestQuest or addon
+addon = _G.GuideWeaver or _G.RXPBestQuest or addon
 
 local LibStub = _G.LibStub
 
@@ -8,7 +8,7 @@ function addon:GetOptionsTable()
 
     return {
         type = "group",
-        name = "RXP Best Quest",
+        name = "GuideWeaver",
         get = function(info)
             return p()[info[#info]]
         end,
@@ -23,13 +23,13 @@ function addon:GetOptionsTable()
             headerDesc = {
                 order = 1,
                 type = "description",
-                name = "Dynamically scans your active RestedXP guide (and upcoming chapters) to evaluate missing quests and prerequisite chains, weaving worthwhile steps onto stops you already pass.",
+                name = "Dynamically scans your active leveling guide (and upcoming chapters) to weave worthwhile prerequisites, bridge outleveled chapters cleanly, and prep Class & Dungeon chains.",
                 fontSize = "medium",
             },
             enabled = {
                 order = 2,
                 type = "toggle",
-                name = "Enable RXP Best Quest",
+                name = "Enable GuideWeaver",
                 desc = "Master toggle. Disabling immediately restores the stock RestedXP guide steps.",
                 width = "full",
             },
@@ -60,6 +60,12 @@ function addon:GetOptionsTable()
                         type = "toggle",
                         name = "Prefer RXP-Authored Steps",
                         desc = "Reuses hand-written step instructions (gossip, items, hints) from other installed RXP guides before falling back to QuestieDB step synthesis.",
+                    },
+                    mergeHubSteps = {
+                        order = 3.5,
+                        type = "toggle",
+                        name = "Merge Same-Hub Woven Steps",
+                        desc = "Consolidates adjacent woven quest pickups and turn-ins at the same town hub (within 45 yds) into a single clean step card.",
                     },
                     lookaheadGuides = {
                         order = 4,
@@ -130,6 +136,61 @@ function addon:GetOptionsTable()
                         type = "toggle",
                         name = "Terrain / Cross-Zone Wall Penalty",
                         desc = "Penalizes straight-line shortcuts across zone borders so quests behind mountain ridges aren't misjudged as close.",
+                    },
+                    penalizeRngDropStarters = {
+                        order = 8,
+                        type = "toggle",
+                        name = "Skip Unowned RNG World-Drop Starters",
+                        desc = "Uses quest-starting items immediately if already in your bags, while skipping low-chance world-drop grinds if you don't own the item yet.",
+                    },
+                },
+            },
+            excursionGroup = {
+                order = 25,
+                type = "group",
+                inline = true,
+                name = "Class Quests & Power-Spike Excursions",
+                args = {
+                    milestonePopupMode = {
+                        order = 1,
+                        type = "select",
+                        name = "Class / Power-Spike Unlock Prompt",
+                        desc = "When you unlock a major Class Quest (e.g. Level 10 Hunter Pet / Druid Bear Form), offers a compact choice: Go Now & Return Optimally vs. Weave Later.",
+                        values = {
+                            popup = "Compact Toast Beside RXP (Go Now / Later)",
+                            badge = "Corner Tab Indicator Only (No Popup)",
+                            off = "Off",
+                        },
+                    },
+                    classQuestBonusMultiplier = {
+                        order = 2,
+                        type = "range",
+                        name = "Class Quest Priority Multiplier",
+                        desc = "Boosts the value and detour allowance of your Class Quest chains.",
+                        min = 1.0,
+                        max = 3.0,
+                        step = 0.05,
+                    },
+                    outlevelPopupMode = {
+                        order = 3,
+                        type = "select",
+                        name = "Outleveled Guide Bridge Prompt",
+                        desc = "When you outlevel your active guide (e.g. Lv28 in a 25-27 guide), offers an Interim Bridge route that drops filler quests and finishes only needed pre-reqs/flight paths before advancing.",
+                        values = {
+                            popup = "Compact Toast Beside Guide (Bridge / Stay)",
+                            badge = "Corner Tab Indicator Only",
+                            off = "Off",
+                        },
+                    },
+                    outlevelBuffer = {
+                        order = 4,
+                        type = "range",
+                        name = "Outlevel Trigger Buffer (Levels)",
+                        desc = "How many levels above the active guide's max level before suggesting Chapter Bridge (1 = Lv28 in a 25-27 guide).",
+                        min = 1,
+                        max = 4,
+                        step = 1,
+                        disabled = function() return p().outlevelPopupMode == "off" end,
                     },
                 },
             },
@@ -227,6 +288,20 @@ function addon:GetOptionsTable()
                         desc = "Shows a subtle link icon tab even when 0 chains are active so Dungeon Prep and Stock Preview stay 1 click away.",
                         disabled = function() return not p().showRXPBadge end,
                     },
+                    badgeCorner = {
+                        order = 1.8,
+                        type = "select",
+                        name = "Mini-Tab Corner Position",
+                        desc = "Choose which corner of the RXP Guide Window the mini-tab attaches to.",
+                        disabled = function() return not p().showRXPBadge end,
+                        values = {
+                            AUTO = "Auto (Top-Right, flips Left near edge)",
+                            TOPRIGHT = "Top-Right",
+                            TOPLEFT = "Top-Left",
+                            BOTTOMRIGHT = "Bottom-Right",
+                            BOTTOMLEFT = "Bottom-Left",
+                        },
+                    },
                     chatNotifications = {
                         order = 2,
                         type = "toggle",
@@ -242,7 +317,7 @@ function addon:GetOptionsTable()
                     openInspector = {
                         order = 4,
                         type = "execute",
-                        name = "Open Chain Inspector (/rxpbq)",
+                        name = "Open GuideWeaver Drawer (/gw)",
                         func = function()
                             if self.ToggleInspector then
                                 self:ToggleInspector(true)
@@ -274,7 +349,7 @@ function addon:SetupSettings()
         return self:GetOptionsTable()
     end)
 
-    local ok, frameOrCategory, categoryId = pcall(AceConfigDialog.AddToBlizOptions, AceConfigDialog, addonName, "RXP Best Quest")
+    local ok, frameOrCategory, categoryId = pcall(AceConfigDialog.AddToBlizOptions, AceConfigDialog, addonName, "GuideWeaver")
     if ok then
         self.optionsFrame = frameOrCategory
         self.optionsCategoryId = categoryId
@@ -284,7 +359,7 @@ function addon:SetupSettings()
     if AceDBOptions and self.db then
         local profileOpts = AceDBOptions:GetOptionsTable(self.db)
         AceConfig:RegisterOptionsTable(addonName .. "_Profiles", profileOpts)
-        pcall(AceConfigDialog.AddToBlizOptions, AceConfigDialog, addonName .. "_Profiles", "Profiles", "RXP Best Quest")
+        pcall(AceConfigDialog.AddToBlizOptions, AceConfigDialog, addonName .. "_Profiles", "Profiles", "GuideWeaver")
     end
 end
 

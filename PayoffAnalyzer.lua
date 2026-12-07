@@ -183,26 +183,12 @@ local function IsFutureChainQuestCompatible(questId)
     if Adapter:IsQuestTurnedIn(questId) then return false end
     if q.isRaid then return false end
 
-    local qdb = Adapter.QuestieDB
-    if q.requiredRaces and q.requiredRaces > 0 then
-        if qdb and type(qdb.CheckRace) == "function" then
-            local ok, res = pcall(qdb.CheckRace, q.requiredRaces)
-            if ok and not res then return false end
-        elseif qdb and qdb.raceKeys then
-            local faction = Adapter:GetPlayerFaction()
-            if faction == "Alliance" and qdb.raceKeys.ALL_HORDE and q.requiredRaces == qdb.raceKeys.ALL_HORDE then
-                return false
-            elseif faction == "Horde" and qdb.raceKeys.ALL_ALLIANCE and q.requiredRaces == qdb.raceKeys.ALL_ALLIANCE then
-                return false
-            end
-        end
+    if q.requiredRaces and q.requiredRaces > 0 and not Adapter:HasRequiredRace(q.requiredRaces) then
+        return false
     end
 
-    if q.requiredClasses and q.requiredClasses > 0 then
-        if qdb and type(qdb.CheckClass) == "function" then
-            local ok, res = pcall(qdb.CheckClass, q.requiredClasses)
-            if ok and not res then return false end
-        end
+    if q.requiredClasses and q.requiredClasses > 0 and not Adapter:HasRequiredClass(q.requiredClasses) then
+        return false
     end
 
     if type(q.exclusiveTo) == "table" then
@@ -358,6 +344,8 @@ function PayoffAnalyzer:TraceFromQuest(rootQuestId)
     local futureXP = 0
     local hasDungeonFinale = false
     local dungeonQuestName = nil
+    local hasClassQuest = false
+    local classQuestName = nil
     local notableRewards = {}
     local seenItems = {}
     local maxBonusWeight = 0
@@ -379,6 +367,11 @@ function PayoffAnalyzer:TraceFromQuest(rootQuestId)
             if q.isDungeon then
                 hasDungeonFinale = true
                 dungeonQuestName = dungeonQuestName or q.name
+            end
+
+            if Adapter:IsPlayerClassQuest(qid) then
+                hasClassQuest = true
+                classQuestName = classQuestName or q.name
             end
 
             -- Inspect item rewards for `qid`
@@ -436,6 +429,8 @@ function PayoffAnalyzer:TraceFromQuest(rootQuestId)
         futureXP = futureXP,
         hasDungeonFinale = hasDungeonFinale,
         dungeonQuestName = dungeonQuestName,
+        hasClassQuest = hasClassQuest,
+        classQuestName = classQuestName,
         notableRewards = notableRewards,
         rewardBonusEquiv = maxBonusWeight,
     }
@@ -501,12 +496,27 @@ function PayoffAnalyzer:EvaluateCandidatePayoff(candidate)
 
     local fullChainXP = baseXP + extraFutureXP
     local hasDungeon = candidate.isDungeon or trace.hasDungeonFinale
+    local hasClassQuest = candidate.isClassQuest or trace.hasClassQuest or Adapter:IsPlayerClassQuest(candidate.targetQuestId)
+    if not hasClassQuest then
+        for _, qid in ipairs(candidate.chainQuestIds or {}) do
+            if Adapter:IsPlayerClassQuest(qid) then
+                hasClassQuest = true
+                break
+            end
+        end
+    end
     local playerLevel = Adapter:GetPlayerLevel()
     local refQuestXP = math_max(100, playerLevel * 55 + 100)
 
     -- Determine whether skipping this chain forfeits something genuinely important!
     local highlights = {}
     local isImportant = false
+
+    if hasClassQuest then
+        isImportant = true
+        local _, _, classLabel = Adapter:GetPlayerClassInfo()
+        tinsert(highlights, fmt("|cff66ddff%s Class Quest|r", tostring(classLabel or "Class")))
+    end
 
     if trace.followUpCount >= 1 then
         if trace.followUpCount >= 2 then
@@ -544,6 +554,7 @@ function PayoffAnalyzer:EvaluateCandidatePayoff(candidate)
         extraFutureXP = extraFutureXP,
         fullChainXP = fullChainXP,
         hasDungeonFinale = hasDungeon,
+        hasClassQuest = hasClassQuest,
         notableRewards = allRewards,
         rewardBonusEquiv = maxRewardWeight,
         isImportant = (not candidate.isBreadcrumb) and isImportant or false,
@@ -554,6 +565,9 @@ function PayoffAnalyzer:EvaluateCandidatePayoff(candidate)
     candidate.payoff = payoff
     if hasDungeon then
         candidate.isDungeon = true
+    end
+    if hasClassQuest then
+        candidate.isClassQuest = true
     end
 
     return payoff

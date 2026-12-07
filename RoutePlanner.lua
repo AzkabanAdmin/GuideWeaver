@@ -35,6 +35,17 @@ local TELEPORT_TAGS = {
 
 local ACCEPT_TAGS = { accept = true, daily = true, acceptmultiple = true }
 local TURNIN_TAGS = { turnin = true, dailyturnin = true, turninmultiple = true }
+local HUB_SETUP_TAGS = { fp = true, home = true }
+
+local function StepHasHubSetupTag(step)
+    if not step or type(step.elements) ~= "table" then return false end
+    for _, el in ipairs(step.elements) do
+        if el.tag and HUB_SETUP_TAGS[el.tag] then
+            return true
+        end
+    end
+    return false
+end
 
 function RoutePlanner:ExtractLocationFromElements(elements)
     if type(elements) ~= "table" then return nil end
@@ -458,6 +469,8 @@ function RoutePlanner:PlanChain(candidate, guide, startStep, stepCoords, logProf
             local anchorBefore = rawBefore or ((s > 1) and stepCoords[s - 1] or stepCoords[s])
             local anchorAfter = rawAfter or ((s <= nSteps) and stepCoords[s] or stepCoords[nSteps])
             local boundaryKind = GetSlotBoundaryKind(guide, s, anchorBefore, anchorAfter)
+            -- Prefer placing hub tasks right AFTER `.fp` (Flight Path) or `.home` (Hearth bind) on coordinate ties!
+            local beforeHubSetupPenalty = (steps and s <= nSteps and StepHasHubSetupTag(steps[s])) and 0.25 or 0
 
             for k = 1, m do
                 local best = dp[k][si - 1]
@@ -493,7 +506,7 @@ function RoutePlanner:PlanChain(candidate, guide, startStep, stepCoords, logProf
                             local prevCost = dp[p - 1][si - 1]
                             if prevCost < INF then
                                 local groupCost = ComputeGroupSlotDetour(tasks, p, k, anchorBefore, anchorAfter, boundaryKind)
-                                local total = prevCost + groupCost + (si * 0.01)
+                                local total = prevCost + groupCost + (si * 0.01) + beforeHubSetupPenalty
                                 if total < best then
                                     best = total
                                     bestP = p
@@ -551,7 +564,7 @@ function RoutePlanner:PlanChain(candidate, guide, startStep, stepCoords, logProf
         end
     end
 
-    candidate.detourYards = math_max(0, finalCost - (numSlots * 0.01))
+    candidate.detourYards = math_max(0, finalCost - (numSlots * 0.01) - 0.25)
 
     if enforceLogCap then
         local fits, projectedPeak = self:CheckQuestLogFit(candidate, logProfile)
