@@ -17,8 +17,8 @@ This document explains how to clone, link, test, and extend **GuideWeaver** on a
 ### Step-by-Step Clone & Link
 1. Clone the repository anywhere in your dev folder:
    ```powershell
-   git clone https://github.com/AzkabanAdmin/RXPBestQuest.git
-   cd RXPBestQuest
+   git clone https://github.com/AzkabanAdmin/GuideWeaver.git
+   cd GuideWeaver
    ```
 2. Link the repository into your WoW `Interface\AddOns\GuideWeaver` folder using a Windows Directory Junction (no Administrator elevation required on standard WoW installs):
    ```powershell
