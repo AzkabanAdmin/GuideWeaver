@@ -21,7 +21,7 @@ local function MarkSkippedOrAlert(candidate, profile, baseReason)
         candidate.decision = "SKIPPED"
         candidate.isImportantSkip = false
         candidate.inject = false
-        candidate.reason = fmt("Queued for Dungeon Prep (%s — waiting until route passes nearby)", baseReason)
+        candidate.reason = fmt("Queued for Dungeon Prep (%s: waiting until route passes nearby)", baseReason)
         return candidate
     end
     local payoff = candidate.payoff
@@ -34,9 +34,9 @@ local function MarkSkippedOrAlert(candidate, profile, baseReason)
         candidate.isImportantSkip = true
         candidate.inject = false
         local missedDesc = payoff.summaryText or fmt("+%d total chain XP", payoff.fullChainXP or candidate.totalXP or 0)
-        candidate.reason = fmt("Recommended skip (%s) — skipping also skips: %s", baseReason, missedDesc)
+        candidate.reason = fmt("Recommended skip (%s): skipping also skips: %s", baseReason, missedDesc)
         candidate.alertNote = fmt(
-            "|cffffaa33[Important Chain Far — Recommended Skip]|r Skipping |cffffd100%s|r (%s) also skips: %s (Est. +%d chain XP). Use |cff00ccff/gw|r to Force Inject.",
+            "|cffffaa33[Important Chain Far: Recommended Skip]|r Skipping |cffffd100%s|r (%s) also skips: %s (Est. +%d chain XP). Use |cff00ccff/gw|r to Force Inject.",
             tostring(candidate.targetQuestName),
             baseReason,
             missedDesc,

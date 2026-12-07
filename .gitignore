@@ -6,6 +6,7 @@ Thumbs.db
 
 # Packaging / build artifacts
 .release/
+dist/
 *.zip
 
 # Local scratch

@@ -278,7 +278,7 @@ function ChapterBridge:EvaluateBridge(guide, startStep, stepCoords, hopIndex)
                         kind = "READY_TURNIN",
                         includeTurnin = true,
                         xp = Adapter:GetQuestXP(qid) or 0,
-                        reason = "100% complete in log — turn in before leaving",
+                        reason = "100% complete in log: turn in before leaving",
                     })
                 end
             elseif futureRequired[qid] then
@@ -295,7 +295,7 @@ function ChapterBridge:EvaluateBridge(guide, startStep, stepCoords, hopIndex)
                     reason = futureRequired[qid],
                 })
             elseif isClass or isDung or hasMajorPayoff or futureReferenced[qid] then
-                -- Keep in Quest Log (or finish if local & high-payoff) — NEVER recommend abandoning!
+                -- Keep in Quest Log (or finish if local & high-payoff): NEVER recommend abandoning!
                 if isClass or hasMajorPayoff then
                     local finLoc = Adapter:ResolveFinisherInfo(qid, refPoint)
                     local dist = (finLoc and refPoint) and Adapter:TravelDistance(finLoc, refPoint) or 9999
@@ -317,7 +317,7 @@ function ChapterBridge:EvaluateBridge(guide, startStep, stepCoords, hopIndex)
                     questId = qid,
                     name = qName,
                     questLevel = q and q.questLevel or playerLevel,
-                    reason = fmt("Lv%d standalone filler — not needed in %s", q and q.questLevel or playerLevel, targetInfo.displayName),
+                    reason = fmt("Lv%d standalone filler: not needed in %s", q and q.questLevel or playerLevel, targetInfo.displayName),
                 })
             end
         end
@@ -622,7 +622,7 @@ function ChapterBridge:BuildBridgeGuideSteps(processedGuide, startStep, stepCoor
     end
     if #finStep.elements == 0 then
         tinsert(finStep.elements, {
-            text = fmt("Bridge complete — load %s", eval.targetInfo.displayName),
+            text = fmt("Bridge complete: load %s", eval.targetInfo.displayName),
             textOnly = true,
             step = finStep,
         })

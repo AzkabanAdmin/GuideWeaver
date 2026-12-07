@@ -17,9 +17,9 @@ local fmt = string.format
 --      end-to-end (`Pt 1 -> Pt 2 -> Pt 3 -> Finale`) and appends an Optimal
 --      Return `.goto` step back to your exact paused guide step (`anchorStepId`).
 --   3. Lets players pick their style via an optional minimal popup or drawer:
---        • [Go Now ↩]   — Detour immediately & auto-return to exact guide step
---        • [Weave Later] — Finish current loop first; weave when passing hub
---        • [Dismiss]     — Keep stock guide untouched
+--        • [Go Now ↩]  : Detour immediately & auto-return to exact guide step
+--        • [Weave Later]: Finish current loop first; weave when passing hub
+--        • [Dismiss]    : Keep stock guide untouched
 --------------------------------------------------------------------------------
 local ExcursionManager = {}
 addon.ExcursionManager = ExcursionManager

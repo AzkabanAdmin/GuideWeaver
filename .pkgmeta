@@ -9,5 +9,6 @@ ignore:
   - .gitignore
   - .github
   - branding
+  - dist
   - scripts
   - tests

@@ -10,6 +10,7 @@
 ## SavedVariables: GuideWeaverDB
 ## SavedVariablesPerCharacter: GuideWeaverCharDB
 ## DefaultState: enabled
+## X-Curse-Project-ID: 1857293
 
 Core.lua
 Settings.lua

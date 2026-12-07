@@ -28,7 +28,7 @@ This document explains how to clone, link, test, and extend **GuideWeaver** on a
    # Or pass a custom WoW AddOns folder explicitly if installed on another drive:
    .\scripts\link-addon.ps1 -WowAddOnsPath "D:\Games\World of Warcraft\_forever_\Interface\AddOns"
    ```
-3. Launch WoW (or type `/reload` if already logged in). Because `Interface\AddOns\GuideWeaver` is a live directory junction to your git folder, any `.lua` save is immediately picked up on `/reload`—and `git pull` / `git push` works directly in your dev folder without copying files back and forth.
+3. Launch WoW (or type `/reload` if already logged in). Because `Interface\AddOns\GuideWeaver` is a live directory junction to your git folder, any `.lua` save is immediately picked up on `/reload`-and `git pull` / `git push` works directly in your dev folder without copying files back and forth.
 
 > **Sidecar Guarantee**: `GuideWeaver` never modifies any files inside `RXPGuides`, `RXPReloaded Vanilla`, `Zygor`, or `Questie`. Updating those addons via CurseForge/Wago/git will never overwrite or break your repo.
 

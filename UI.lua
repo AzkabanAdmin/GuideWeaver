@@ -11,7 +11,7 @@ local tinsert = table.insert
 -- 1. Ultra-compact corner tab (`RXPBestQuestBadge`) tucked flush against the
 --    edge of RXP's Guide Window (~26-54px wide, zero titlebar clutter).
 -- 2. Slim pop-out side drawer (`RXPBestQuestDrawer`, 276px wide, pure native
---    WoW frames — zero AceGUI dependency) that slides out beside RXP when
+--    WoW frames: zero AceGUI dependency) that slides out beside RXP when
 --    clicked, with:
 --      • [Guide] tab: 1-click Skip / Force / Approve + Quest Log meter
 --      • [Dungeons] tab: Dungeon Pre-Quest Ready Check & 1-click route queue
@@ -33,7 +33,7 @@ local STATUS_LABELS = {
     INJECT           = "|cff33ff99Injected|r",
     FORCED           = "|cff00ccffForced|r",
     PENDING_PROMPT   = "|cffffcc33Needs Approval|r",
-    RECOMMENDED_SKIP = "|cffff9933Important — Far (Skip Rec.)|r",
+    RECOMMENDED_SKIP = "|cffff9933Important: Far (Skip Rec.)|r",
     SKIPPED          = "|cff999999Skipped|r",
     IGNORED          = "|cffff6666Ignored|r",
 }
@@ -204,9 +204,9 @@ local function ShowDungeonEntryTooltip(owner, entry)
     if entry.status == "DONE" then
         _G.GameTooltip:AddLine("Already completed on this character.", 0.45, 0.9, 0.55)
     elseif entry.status == "IN_LOG" then
-        _G.GameTooltip:AddLine("Already in your Quest Log — ready for the dungeon!", 0.4, 0.95, 0.65)
+        _G.GameTooltip:AddLine("Already in your Quest Log: ready for the dungeon!", 0.4, 0.95, 0.65)
     elseif entry.status == "READY" then
-        _G.GameTooltip:AddLine("No missing prerequisites — pick up directly for the dungeon.", 0.6, 0.9, 1.0)
+        _G.GameTooltip:AddLine("No missing prerequisites: pick up directly for the dungeon.", 0.6, 0.9, 1.0)
     elseif entry.status == "NEEDS_CHAIN" then
         _G.GameTooltip:AddLine(fmt("Missing %d outdoor pre-quest(s):", #entry.prereqNames), 1.0, 0.72, 0.3)
         _G.GameTooltip:AddLine("  " .. table.concat(entry.prereqNames, " -> ") .. " -> " .. entry.name, 0.9, 0.9, 0.95, true)
@@ -378,7 +378,7 @@ function addon:InitializeUI()
 
         local report = addon.lastReport
         if addon.previewStockMode then
-            _G.GameTooltip:AddLine("Stock Preview Active — Woven steps paused", 0.55, 0.85, 1.0)
+            _G.GameTooltip:AddLine("Stock Preview Active: Woven steps paused", 0.55, 0.85, 1.0)
         end
         if report then
             _G.GameTooltip:AddLine(
@@ -389,7 +389,7 @@ function addon:InitializeUI()
             )
             if (report.importantSkipCount or 0) > 0 then
                 _G.GameTooltip:AddLine(
-                    fmt("! %d far chain(s) skipped — forfeits rewards ahead", report.importantSkipCount),
+                    fmt("! %d far chain(s) skipped: forfeits rewards ahead", report.importantSkipCount),
                     1.0, 0.65, 0.2
                 )
             end
@@ -937,7 +937,7 @@ function addon:PopulateDrawer()
             local totalPrep = #eval.abandonList + #eval.wrapUpQuests + #eval.missedFPs
             d.subActionBtn.label:SetText(totalPrep == 0 and "|cff33ff99Jump ⏩|r" or "|cff33ffccBridge ⏩|r")
             d.subActionBtn.tooltipText = totalPrep == 0
-                and "0 missing pre-reqs or filler — load target guide immediately!"
+                and "0 missing pre-reqs or filler: load target guide immediately!"
                 or "Replace remaining filler with a compact Bridge route (drop filler -> finish pre-reqs/FPs -> advance)"
             d.subActionBtn:SetScript("OnClick", function()
                 addon.ChapterBridge:StartBridge(eval.hopIndex)
@@ -1077,7 +1077,7 @@ function addon:PopulateDrawer()
                 row.title:SetWidth(225)
             elseif entry.status == "IN_LOG" then
                 row.title:SetText(fmt("|cff33ff99● %s|r", entry.name))
-                row.sub:SetText("In Quest Log — ready for dungeon")
+                row.sub:SetText("In Quest Log: ready for dungeon")
                 row.title:SetWidth(225)
             elseif entry.status == "READY" then
                 row.title:SetText(fmt("|cff88ddff○ %s|r", entry.name))
