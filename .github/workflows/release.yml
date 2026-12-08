@@ -5,11 +5,33 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      release_ref:
+        description: Existing release tag to package (for example v1.4.0)
+        required: true
+        default: v1.4.0
+
+permissions:
+  contents: write
 
 jobs:
   package:
     runs-on: ubuntu-latest
     steps:
+      - name: Check out release source and tags
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_ref || github.ref }}
+          fetch-depth: 0
+
+      - name: Report publishing configuration
+        env:
+          CF_API_KEY: ${{ secrets.CF_API_KEY }}
+        run: |
+          if [ -z "$CF_API_KEY" ]; then
+            echo "::warning::CF_API_KEY is missing. GitHub release only; CurseForge upload will be skipped."
+          fi
+
       - name: Package and Release via BigWigs Packager
         uses: BigWigsMods/packager@v2
         env:
