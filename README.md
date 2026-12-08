@@ -1,19 +1,22 @@
 # <img src="branding/guideweaver-curseforge-logo.png" width="48" height="48" align="left" alt="GuideWeaver Logo" /> GuideWeaver (for RestedXP & Questie)
 
-**GuideWeaver** (`GuideWeaver`) is an ultra-minimal, non-invasive sidecar addon for **RestedXP Guides** (`RXPGuides`) and **Questie** (`Questie` / `QuestieDB`) across WoW Forever, Classic Era, Anniversary/TBC, and Classic Progression *(with multi-guide architecture ready for Zygor expansion)*.
+**GuideWeaver** (`GuideWeaver`) is an ultra-minimal, non-invasive sidecar addon for **RestedXP Guides** (`RXPGuides`) and **Questie** (`Questie` / `QuestieDB`) across WoW Forever, Classic Era, Anniversary/TBC, and Classic Progression *(with optional 1-click deep-linking into **Forever Dungeon Journal**)*.
 
-Whether you outlevel a chapter after running dungeons with friends, hit Level 10 and want your Class Quest immediately, or jump into a new guide mid-character, guides frequently assume you completed prerequisites from earlier chapters. **GuideWeaver** scans your active guide and upcoming `#next` chapters ahead of time, evaluates what is genuinely **worth your time**, and dynamically weaves missing chains or clean **Chapter Bridges** right into your route without ever altering upstream guide files.
+Whether you outlevel a chapter after running dungeons with friends, unlock multiple Class Quests at once, or jump into a new guide mid-character, guides frequently assume you completed prerequisites from earlier chapters. **GuideWeaver** scans your active guide and upcoming `#next` chapters ahead of time, shows you **physical reward items and full quest chains** before you detour, and dynamically weaves worthwhile chains or clean **Chapter Bridges** right into your route without ever altering upstream guide files.
 
 ## Core Pillars
 
-- **Outleveled Chapter Wrap-Up & Bridge (`/gw bridge`)**: Outleveled `"25-27"` at Level 28? GuideWeaver walks ahead to find your level-appropriate chapter (`"28-30"`) and builds a compact **Interim Bridge Guide** that:
-  1. Flags dead-end filler quests in your Quest Log that are **Safe to Abandon** (with 1-click **Drop All** or `.abandon` steps),
-  2. Finishes **100%-complete turn-ins**, uncollected **`.fp` Flight Paths**, and **prerequisites required by the next chapter**,
-  3. Automatically transitions straight into the next guide cleanly prepared.
-- **Class Quest & Power-Spike Excursions (`Go Now ↩` vs. `Later`)**: Hitting milestones like Level 10 Druid/Hunter/Warrior/Shaman/Warlock offers a compact choice beside your guide: detour immediately across all doable stages + an **Optimal Return `.goto` step** back to your exact paused step (`anchorStepId`), or finish your current loop first.
-- **Ahead-of-Time Pre-Req & Payoff Weaver**: Traces recursive `preQuestSingle` / `preQuestGroup` chains and up to 10 downstream hops (Rare/Epic gear, RXP `ItemUpgrades`, Dungeon finales, Class quests, Bags), merging co-located town errands (`<= 45 yds`) into a single **Woven Hub Step**.
-- **Dungeon Pre-Quest Ready Check (`/gw dungeons`)**: Audits Classic & custom Forever dungeons near your level and 1-click queues missing outdoor pre-chains so they weave automatically whenever your route passes nearby.
-- **"Do No Harm" Route & Quest Log Guards**: Protects against `.hs` / `.fly` teleport-triangle illusions, cross-zone mountain walls, unowned RNG world-drop grinds, and `20/25` Quest Log overflows, plus 1-click **Stock Preview** (`Alt-Click`) to compare unmodified RXP vs. woven steps live.
+- **Visual `Chain & Loot` Preview & Inline Item Pills**:
+  - Click any quest card in the sidecar drawer to expand an inline summary (`Start`, `Goal`, color-coded `Chain` progress, and **interactive WoW item icon pills**—including finale gear rewards 2–4 quests ahead).
+  - Hover any item for live WoW stat tooltips, hold **Shift** to compare against your equipped gear, **Ctrl-Click** for **3D Dressing Room** try-on, or open the 2-pane **Chain & Loot Window** with an interactive `1..N` step timeline and 1-click **Show on Map**.
+- **Simultaneous Class Quests & Stacked Excursions (`Go Now`, `+Stack`, `Weave`)**:
+  - Displays all unlocked and in-progress Class Quest chains together (e.g., Druid *Cure Poison* + *Aquatic Form*), letting you detour immediately, stack multiple class chains back-to-back with an **Optimal Return `.goto` step** back to your exact paused step, or weave full chains along your route.
+- **Dungeon Pre-Quest Checklist & `Forever Dungeon Journal` Deep-Link (`/gw dungeons`)**:
+  - Clickable **Dungeon Picker** covering Classic & custom Forever dungeons (including 10-step outdoor item-bridged chains like *Destruction in Deadmines*), 1-click pre-chain route queuing, and 1-click deep-linking straight to the exact dungeon wing & quest page in **Forever Dungeon Journal**.
+- **Outleveled Chapter Wrap-Up & Bridge (`/gw bridge`)**:
+  - Outleveled `"25-27"` at Level 28? Walks ahead across `#next` chapters to find your level bracket (`"28-30"`), flags safe-to-abandon filler (**Drop All**), and builds an **Interim Bridge Guide** that finishes `100%`-complete turn-ins, missed `.fp` Flight Paths, and next-chapter prerequisites before advancing.
+- **"Do No Harm" Route & Quest Log Guards**:
+  - Protects against `.hs` / `.fly` teleport-triangle illusions, cross-zone mountain walls, unowned RNG world-drop grinds, and `20/25` Quest Log overflows, plus 1-click **Stock Preview** (`Alt-Click`) to compare unmodified RXP vs. woven steps live.
 
 ## Commands
 
@@ -26,6 +29,6 @@ Whether you outlevel a chapter after running dungeons with friends, hit Level 10
 
 ## Local Development & Multi-Computer Setup
 
-Run `./scripts/link-addon.ps1` in PowerShell to create a directory junction from your WoW `Interface\AddOns\GuideWeaver` folder to this repository, then restart WoW once (or `/reload` on subsequent edits). Run `./scripts/run-tests.ps1` to execute the offline test suite.
+Run `./scripts/link-addon.ps1` in PowerShell to create a directory junction from your WoW `Interface\AddOns\GuideWeaver` folder to this repository, then restart WoW once (or `/reload` on subsequent edits). Run `./scripts/run-tests.ps1` to execute the offline test suite (`33` test suites).
 
-See [DEVELOPMENT.md](DEVELOPMENT.md) for the multi-computer setup guide, module architecture map, and CurseForge/Wago publishing instructions.
+See [DEVELOPMENT.md](DEVELOPMENT.md) for architecture details and [branding/MEDIA-HANDOFF.md](branding/MEDIA-HANDOFF.md) for the CurseForge screenshot & media pipeline.

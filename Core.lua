@@ -13,7 +13,7 @@ _G.RXPBestQuest = addon
 
 addon.name = addonName or "GuideWeaver"
 addon.displayTitle = "GuideWeaver"
-addon.version = "1.3.0"
+addon.version = "1.4.0"
 addon.previewStockMode = false
 
 local pairs, ipairs, type, tonumber, tostring = pairs, ipairs, type, tonumber, tostring
@@ -66,7 +66,8 @@ addon.DEFAULTS = {
         dismissedBridges = {},           -- [guideKey] = true (outlevel prompt dismissed for guide)
         approvedGuides = {},             -- [guideKey] = { [targetQuestId] = true } (prompt mode)
         queuedDungeonQuests = {},        -- [dungeonQuestId] = true (Dungeon Prep queue)
-        activeExcursion = nil,           -- { rootQuestId, anchorGuideKey, anchorStepId, returnLoc }
+        queuedClassQuests = {},          -- [classQuestFinalId] = true (Route-woven Class Chains)
+        activeExcursion = nil,           -- { rootQuestId, rootQuestIds, anchorGuideKey, anchorStepId, returnLoc }
         activeBridge = nil,              -- { sourceGuideKey, anchorStepId, targetGroup, targetName, hopIndex }
     },
 }
@@ -183,6 +184,18 @@ function Adapter:Bind()
         if not self.QuestiePlayer then
             local ok, mod = pcall(QL.ImportModule, QL, "QuestiePlayer")
             if ok and mod then self.QuestiePlayer = mod end
+        end
+        if not self.QuestieSearchResults then
+            local ok, mod = pcall(QL.ImportModule, QL, "QuestieSearchResults")
+            if ok and mod then self.QuestieSearchResults = mod end
+        end
+        if not self.QuestieJourney then
+            local ok, mod = pcall(QL.ImportModule, QL, "QuestieJourney")
+            if ok and mod then self.QuestieJourney = mod end
+        end
+        if not self.QuestieMap then
+            local ok, mod = pcall(QL.ImportModule, QL, "QuestieMap")
+            if ok and mod then self.QuestieMap = mod end
         end
     end
 
@@ -538,6 +551,755 @@ function Adapter:GetDungeonName(areaId)
         if ok and name and name ~= "" then return name end
     end
     return nil
+end
+
+function Adapter:GetZoneName(areaId, uiMapId)
+    if uiMapId and uiMapId > 0 and _G.C_Map and type(_G.C_Map.GetMapInfo) == "function" then
+        local ok, info = pcall(_G.C_Map.GetMapInfo, uiMapId)
+        if ok and info and info.name and info.name ~= "" then
+            return info.name
+        end
+    end
+    if areaId and areaId > 0 then
+        if _G.C_Map and type(_G.C_Map.GetAreaInfo) == "function" then
+            local ok, name = pcall(_G.C_Map.GetAreaInfo, areaId)
+            if ok and name and name ~= "" then return name end
+        end
+        local dName = self:GetDungeonName(areaId)
+        if dName then return dName end
+        if not uiMapId then
+            local mappedUi = self:AreaIdToUiMapId(areaId)
+            if mappedUi and _G.C_Map and type(_G.C_Map.GetMapInfo) == "function" then
+                local ok, info = pcall(_G.C_Map.GetMapInfo, mappedUi)
+                if ok and info and info.name and info.name ~= "" then
+                    return info.name
+                end
+            end
+        end
+    end
+    return nil
+end
+
+--------------------------------------------------------------------------------
+-- External Quest View & ForeverDungeonJournal / Questie Deep-Linking
+--------------------------------------------------------------------------------
+function Adapter:FindForeverDungeonJournalPage(dungeonName)
+    local FDJ = _G.ForeverDungeonJournal_NS
+    if not (FDJ and type(FDJ.DB) == "table" and dungeonName and dungeonName ~= "") then
+        return nil
+    end
+    if FDJ.DB[dungeonName] then
+        return dungeonName
+    end
+    local lowerHint = dungeonName:lower()
+    local bestMatch = nil
+    for pageName in pairs(FDJ.DB) do
+        if type(pageName) == "string" and not pageName:match("^__") then
+            local lp = pageName:lower()
+            if lp == lowerHint then
+                return pageName
+            elseif lp:find(lowerHint, 1, true) or lowerHint:find(lp, 1, true) then
+                if not bestMatch or #pageName < #bestMatch then
+                    bestMatch = pageName
+                end
+            end
+        end
+    end
+    return bestMatch
+end
+
+function Adapter:FindForeverDungeonJournalEntry(questId, dungeonNameHint)
+    questId = tonumber(questId)
+    local FDJ = _G.ForeverDungeonJournal_NS
+    if not (questId and questId > 0 and FDJ and type(FDJ.DB) == "table") then
+        return nil
+    end
+
+    local function scanPage(pageName)
+        local page = FDJ.DB[pageName]
+        if type(page) == "table" and type(page.quests) == "table" then
+            for idx, qEntry in ipairs(page.quests) do
+                if tonumber(qEntry.id) == questId then
+                    return {
+                        dungeonName = pageName,
+                        questIndex = idx,
+                        quest = qEntry,
+                    }
+                end
+            end
+        end
+        return nil
+    end
+
+    if dungeonNameHint and FDJ.DB[dungeonNameHint] then
+        local hit = scanPage(dungeonNameHint)
+        if hit then return hit end
+    end
+
+    for pageName in pairs(FDJ.DB) do
+        if type(pageName) == "string" and not pageName:match("^__") and pageName ~= dungeonNameHint then
+            local hit = scanPage(pageName)
+            if hit then return hit end
+        end
+    end
+    return nil
+end
+
+function Adapter:GetExternalQuestProvider(questId, dungeonNameHint)
+    local fdjHit = self:FindForeverDungeonJournalEntry(questId, dungeonNameHint)
+    local FDJ = _G.ForeverDungeonJournal_NS
+    if fdjHit and FDJ and type(FDJ.OpenSearchResult) == "function" then
+        return "FDJ", "Dungeon Journal"
+    end
+    if dungeonNameHint and FDJ and type(FDJ.OpenSearchResult) == "function" and self:FindForeverDungeonJournalPage(dungeonNameHint) then
+        return "FDJ", "Dungeon Journal"
+    end
+    if addon.OpenChainLootWindow or _G.CreateFrame then
+        return "GW_VISUAL", "Chain & Loot"
+    end
+
+    if not self.QuestieSearchResults and _G.QuestieLoader and type(_G.QuestieLoader.ImportModule) == "function" then
+        local ok, mod = pcall(_G.QuestieLoader.ImportModule, _G.QuestieLoader, "QuestieSearchResults")
+        if ok and mod then self.QuestieSearchResults = mod end
+    end
+    if self.QuestieSearchResults and type(self.QuestieSearchResults.GetDetailFrame) == "function" then
+        return "QUESTIE", "Questie Details"
+    end
+    return nil, nil
+end
+
+function Adapter:OpenExternalQuestView(questId, dungeonNameHint)
+    questId = tonumber(questId)
+    local FDJ = _G.ForeverDungeonJournal_NS
+
+    -- 1. Deep-link directly into ForeverDungeonJournal's exact quest & chain page when available
+    if FDJ and type(FDJ.OpenSearchResult) == "function" then
+        local hit = questId and self:FindForeverDungeonJournalEntry(questId, dungeonNameHint) or nil
+        if hit then
+            if _G.ForeverDungeonJournalFrame and type(_G.ForeverDungeonJournalFrame.Show) == "function" then
+                pcall(_G.ForeverDungeonJournalFrame.Show, _G.ForeverDungeonJournalFrame)
+            elseif type(FDJ.ToggleJournal) == "function" then
+                pcall(FDJ.ToggleJournal)
+            end
+            local qFac = hit.quest and hit.quest.faction
+            local targetFaction = (qFac == "Alliance" or qFac == "Horde") and qFac or self:GetPlayerFaction()
+            local ok = pcall(FDJ.OpenSearchResult, {
+                kind = "quest",
+                mode = "quests",
+                dungeonName = hit.dungeonName,
+                questIndex = hit.questIndex,
+                questFaction = targetFaction,
+            })
+            if ok then
+                return true, "Dungeon Journal"
+            end
+        end
+
+        local pageName = dungeonNameHint and self:FindForeverDungeonJournalPage(dungeonNameHint) or nil
+        if pageName then
+            if _G.ForeverDungeonJournalFrame and type(_G.ForeverDungeonJournalFrame.Show) == "function" then
+                pcall(_G.ForeverDungeonJournalFrame.Show, _G.ForeverDungeonJournalFrame)
+            elseif type(FDJ.ToggleJournal) == "function" then
+                pcall(FDJ.ToggleJournal)
+            end
+            local ok = pcall(FDJ.OpenSearchResult, {
+                kind = "quest",
+                mode = "quests",
+                dungeonName = pageName,
+                questFaction = self:GetPlayerFaction(),
+            })
+            if ok then
+                return true, "Dungeon Journal"
+            end
+        end
+    end
+
+    -- 2. GuideWeaver's built-in Visual Chain & Loot Window (physical item icons, live tooltips, Shift-compare, 3D try-on!)
+    if questId and questId > 0 and type(addon.OpenChainLootWindow) == "function" and _G.CreateFrame then
+        local ok = pcall(addon.OpenChainLootWindow, addon, questId, dungeonNameHint)
+        if ok then
+            return true, "Chain & Loot"
+        end
+    end
+
+    -- 3. Fallback: Questie Quest Details
+    if questId and questId > 0 then
+        if not self.QuestieSearchResults and _G.QuestieLoader and type(_G.QuestieLoader.ImportModule) == "function" then
+            local ok, mod = pcall(_G.QuestieLoader.ImportModule, _G.QuestieLoader, "QuestieSearchResults")
+            if ok and mod then self.QuestieSearchResults = mod end
+        end
+        if self.QuestieSearchResults and type(self.QuestieSearchResults.GetDetailFrame) == "function" then
+            local ok = pcall(self.QuestieSearchResults.GetDetailFrame, self.QuestieSearchResults, "quest", questId)
+            if ok then
+                return true, "Questie Details"
+            end
+        end
+    end
+
+    return false, nil
+end
+
+local QUALITY_COLORS = {
+    [1] = "|cffffffff", -- Common
+    [2] = "|cff1eff00", -- Uncommon
+    [3] = "|cff0070dd", -- Rare
+    [4] = "|cffa335ee", -- Epic
+    [5] = "|cffff8000", -- Legendary
+}
+
+local QUALITY_RGB = {
+    [1] = { 0.85, 0.85, 0.85 },
+    [2] = { 0.12, 0.94, 0.08 },
+    [3] = { 0.10, 0.52, 0.96 },
+    [4] = { 0.68, 0.28, 0.96 },
+    [5] = { 1.00, 0.52, 0.05 },
+}
+
+local EQUIP_LOC_FALLBACK = {
+    INVTYPE_HEAD           = "Head",
+    INVTYPE_NECK           = "Neck",
+    INVTYPE_SHOULDER       = "Shoulder",
+    INVTYPE_BODY           = "Shirt",
+    INVTYPE_CHEST          = "Chest",
+    INVTYPE_ROBE           = "Chest",
+    INVTYPE_WAIST          = "Waist",
+    INVTYPE_LEGS           = "Legs",
+    INVTYPE_FEET           = "Feet",
+    INVTYPE_WRIST          = "Wrist",
+    INVTYPE_HAND           = "Hands",
+    INVTYPE_FINGER         = "Finger",
+    INVTYPE_TRINKET        = "Trinket",
+    INVTYPE_CLOAK          = "Back",
+    INVTYPE_WEAPON         = "One-Hand",
+    INVTYPE_SHIELD         = "Off Hand",
+    INVTYPE_2HWEAPON       = "Two-Hand",
+    INVTYPE_WEAPONMAINHAND = "Main Hand",
+    INVTYPE_WEAPONOFFHAND  = "Off Hand",
+    INVTYPE_HOLDABLE       = "Held In Off-hand",
+    INVTYPE_RANGED         = "Ranged",
+    INVTYPE_RANGEDRIGHT    = "Ranged",
+    INVTYPE_THROWN         = "Thrown",
+    INVTYPE_BAG            = "Bag",
+}
+
+function Adapter:GetItemVisualRecord(itemId, questLevel, fallbackName, fallbackQual)
+    itemId = tonumber(itemId)
+    if not itemId or itemId <= 0 then return nil end
+
+    local name, itemLink, quality, itemLevel, _, itemType, itemSubType, _, equipLoc, iconTexture, _, classID
+    if _G.C_Item and type(_G.C_Item.GetItemInfo) == "function" then
+        name, itemLink, quality, itemLevel, _, itemType, itemSubType, _, equipLoc, iconTexture, _, classID = _G.C_Item.GetItemInfo(itemId)
+    elseif type(_G.GetItemInfo) == "function" then
+        name, itemLink, quality, itemLevel, _, itemType, itemSubType, _, equipLoc, iconTexture, _, classID = _G.GetItemInfo(itemId)
+    end
+
+    -- Instant client metadata works even before full tooltip cache arrives from server!
+    local instType, instSubType, instEquipLoc, instIcon, instClassID
+    if _G.C_Item and type(_G.C_Item.GetItemInfoInstant) == "function" then
+        _, instType, instSubType, instEquipLoc, instIcon, instClassID = _G.C_Item.GetItemInfoInstant(itemId)
+    elseif type(_G.GetItemInfoInstant) == "function" then
+        _, instType, instSubType, instEquipLoc, instIcon, instClassID = _G.GetItemInfoInstant(itemId)
+    end
+
+    iconTexture = iconTexture or instIcon or "Interface\\Icons\\INV_Misc_QuestionMark"
+    equipLoc = (equipLoc and equipLoc ~= "") and equipLoc or instEquipLoc
+    itemSubType = (itemSubType and itemSubType ~= "") and itemSubType or instSubType
+    itemType = (itemType and itemType ~= "") and itemType or instType
+    classID = classID or instClassID
+
+    if not quality and _G.C_Item and type(_G.C_Item.GetItemQualityByID) == "function" then
+        local ok, q = pcall(_G.C_Item.GetItemQualityByID, itemId)
+        if ok and q then quality = q end
+    end
+
+    local qdb = self.QuestieDB
+    local queryItem = qdb and qdb.QueryItemSingle
+    if type(queryItem) == "function" then
+        if not name then
+            local ok, v = pcall(queryItem, itemId, "name")
+            if ok and v and v ~= "" then name = v end
+        end
+        if not itemLevel then
+            local ok, v = pcall(queryItem, itemId, "itemLevel")
+            if ok and tonumber(v) then itemLevel = tonumber(v) end
+        end
+        if not classID then
+            local ok, v = pcall(queryItem, itemId, "class")
+            if ok and tonumber(v) then classID = tonumber(v) end
+        end
+    end
+
+    if not itemLink and _G.C_Item and type(_G.C_Item.RequestLoadItemDataByID) == "function" then
+        pcall(_G.C_Item.RequestLoadItemDataByID, itemId)
+    end
+
+    name = name or fallbackName or ("Item #" .. tostring(itemId))
+    quality = tonumber(quality) or tonumber(fallbackQual) or 2
+    local col = QUALITY_COLORS[quality] or "|cff1eff00"
+    local rgb = QUALITY_RGB[quality] or QUALITY_RGB[2]
+
+    local slotLabel = nil
+    if equipLoc and equipLoc ~= "" and equipLoc ~= "INVTYPE_NON_EQUIP" and equipLoc ~= "INVTYPE_NON_EQUIP_IGNORE" then
+        slotLabel = (type(_G[equipLoc]) == "string" and _G[equipLoc] ~= "" and _G[equipLoc]) or EQUIP_LOC_FALLBACK[equipLoc]
+    end
+    local cleanSub = itemSubType
+    if type(cleanSub) == "string" then
+        cleanSub = cleanSub:gsub("^One%-Handed%s+", ""):gsub("^Two%-Handed%s+", "")
+        if cleanSub == "Miscellaneous" or cleanSub == "Junk" or cleanSub == "Context Token" then
+            cleanSub = nil
+        end
+    end
+
+    local slotSummary = nil
+    if slotLabel and cleanSub and cleanSub ~= "" and cleanSub ~= slotLabel and equipLoc ~= "INVTYPE_CLOAK" and equipLoc ~= "INVTYPE_FINGER" and equipLoc ~= "INVTYPE_TRINKET" and equipLoc ~= "INVTYPE_NECK" then
+        slotSummary = slotLabel .. " - " .. cleanSub
+    elseif slotLabel then
+        slotSummary = slotLabel
+    elseif classID == 1 then
+        slotSummary = "Bag / Container"
+    elseif cleanSub and cleanSub ~= "" then
+        slotSummary = cleanSub
+    elseif itemType and itemType ~= "" and itemType ~= "Miscellaneous" then
+        slotSummary = itemType
+    end
+
+    local upgradePct = nil
+    if addon.PayoffAnalyzer and type(addon.PayoffAnalyzer.InspectRewardItem) == "function" then
+        local rInfo = addon.PayoffAnalyzer:InspectRewardItem(itemId, questLevel)
+        if rInfo and rInfo.upgradeRatio and rInfo.upgradeRatio >= 1.05 then
+            upgradePct = math_floor((rInfo.upgradeRatio - 1.0) * 100 + 0.5)
+        end
+    end
+
+    return {
+        itemId = itemId,
+        name = name,
+        quality = quality,
+        colorCode = col,
+        rgb = rgb,
+        icon = iconTexture,
+        itemLevel = itemLevel,
+        slotSummary = slotSummary,
+        upgradePct = upgradePct,
+        itemLink = itemLink,
+        hyperlink = itemLink or ("item:" .. tostring(itemId)),
+    }
+end
+
+function Adapter:GetRewardItemRecords(questId, dungeonNameHint)
+    questId = tonumber(questId)
+    if not questId or questId <= 0 then return {} end
+    local q = self:GetQuestData(questId)
+    local qLevel = q and q.questLevel or 1
+
+    if addon.PayoffAnalyzer then
+        addon.PayoffAnalyzer:EnsureReverseIndex()
+    end
+
+    local records = {}
+    local seen = {}
+
+    local fdjHit = self:FindForeverDungeonJournalEntry(questId, dungeonNameHint)
+    local fdjQ = fdjHit and fdjHit.quest or nil
+    if fdjQ and type(fdjQ.rewardItems) == "table" then
+        for _, ri in ipairs(fdjQ.rewardItems) do
+            local iid = tonumber(ri and ri[1])
+            if iid and iid > 0 and not seen[iid] then
+                seen[iid] = true
+                local rec = self:GetItemVisualRecord(iid, qLevel, ri[2], ri[3])
+                if rec then tinsert(records, rec) end
+            end
+        end
+    end
+
+    if addon.PayoffAnalyzer and addon.PayoffAnalyzer.rewardsByQuest then
+        local rList = addon.PayoffAnalyzer.rewardsByQuest[questId]
+        if type(rList) == "table" then
+            for _, iid in ipairs(rList) do
+                iid = tonumber(iid)
+                if iid and iid > 0 and not seen[iid] then
+                    seen[iid] = true
+                    local rec = self:GetItemVisualRecord(iid, qLevel)
+                    if rec then tinsert(records, rec) end
+                end
+            end
+        end
+    end
+
+    return records
+end
+
+function Adapter:ShowQuestStarterOnMap(questId)
+    questId = tonumber(questId)
+    if not questId or questId <= 0 then return false end
+    local loc = self:ResolveStarterInfo(questId) or self:ResolveFinisherInfo(questId)
+    if not loc then
+        addon:Notify("No outdoor map coordinates recorded for Quest #%d.", questId)
+        return false
+    end
+
+    if not self.QuestieMap and _G.QuestieLoader and type(_G.QuestieLoader.ImportModule) == "function" then
+        local ok, mod = pcall(_G.QuestieLoader.ImportModule, _G.QuestieLoader, "QuestieMap")
+        if ok and mod then self.QuestieMap = mod end
+    end
+    if self.QuestieMap then
+        if loc.kind == "npc" and loc.id and type(self.QuestieMap.ShowNPC) == "function" then
+            pcall(self.QuestieMap.ShowNPC, self.QuestieMap, loc.id)
+        elseif loc.kind == "object" and loc.id and type(self.QuestieMap.ShowObject) == "function" then
+            pcall(self.QuestieMap.ShowObject, self.QuestieMap, loc.id)
+        elseif loc.kind == "item" and loc.mobId and type(self.QuestieMap.ShowNPC) == "function" then
+            pcall(self.QuestieMap.ShowNPC, self.QuestieMap, loc.mobId)
+        end
+    end
+
+    local inCombat = _G.InCombatLockdown and _G.InCombatLockdown()
+    if not inCombat and loc.uiMapId and _G.WorldMapFrame then
+        pcall(function()
+            if type(_G.ShowUIPanel) == "function" and not _G.WorldMapFrame:IsShown() then
+                _G.ShowUIPanel(_G.WorldMapFrame)
+            elseif type(_G.WorldMapFrame.Show) == "function" then
+                _G.WorldMapFrame:Show()
+            end
+            if type(_G.WorldMapFrame.SetMapID) == "function" then
+                _G.WorldMapFrame:SetMapID(loc.uiMapId)
+            end
+        end)
+    end
+
+    local zName = self:GetZoneName(loc.areaId, loc.uiMapId) or "Map"
+    local who = loc.name or loc.itemName or ("Quest #" .. tostring(questId))
+    if loc.x and loc.y then
+        addon:Notify("|cff66ddffMap Pin:|r %s — %s (%.1f, %.1f)", tostring(who), tostring(zName), loc.x, loc.y)
+    else
+        addon:Notify("|cff66ddffMap Pin:|r %s — %s", tostring(who), tostring(zName))
+    end
+    return true
+end
+
+-- Builds a complete upstream + downstream quest chain timeline (1 .. N) with per-step status & physical item rewards!
+function Adapter:BuildFullQuestChainTimeline(focusQuestId, dungeonNameHint)
+    focusQuestId = tonumber(focusQuestId)
+    if not focusQuestId or not self:GetQuestData(focusQuestId) then
+        return nil
+    end
+
+    if addon.PayoffAnalyzer then
+        addon.PayoffAnalyzer:EnsureReverseIndex()
+    end
+
+    local function isCompatible(qid)
+        local q = self:GetQuestData(qid)
+        if not q or q.isRaid then return false end
+        if q.requiredRaces and q.requiredRaces > 0 and not self:HasRequiredRace(q.requiredRaces) then
+            return false
+        end
+        if q.requiredClasses and q.requiredClasses > 0 and not self:HasRequiredClass(q.requiredClasses) then
+            return false
+        end
+        return true
+    end
+
+    local orderedIds = {}
+    local seen = {}
+
+    -- 1. Check ForeverDungeonJournal's explicit chain first if available
+    local FDJ = _G.ForeverDungeonJournal_NS
+    local fdjChain = FDJ and FDJ.QUEST_PREREQ_CHAINS and FDJ.QUEST_PREREQ_CHAINS[focusQuestId]
+    if type(fdjChain) == "table" and #fdjChain > 0 then
+        for _, step in ipairs(fdjChain) do
+            local sid = tonumber(step and step.id)
+            if sid and sid > 0 and not seen[sid] and self:GetQuestData(sid) and isCompatible(sid) then
+                seen[sid] = true
+                tinsert(orderedIds, sid)
+            end
+        end
+        if not seen[focusQuestId] then
+            seen[focusQuestId] = true
+            tinsert(orderedIds, focusQuestId)
+        end
+    else
+        -- Walk backward from `focusQuestId` to true chain root (including already-completed steps!)
+        local function collectUpstream(qid, depth)
+            if depth > 16 or seen[qid] then return end
+            seen[qid] = true
+            local q = self:GetQuestData(qid)
+            if q then
+                if type(q.preQuestSingle) == "table" and #q.preQuestSingle > 0 then
+                    local chosen = nil
+                    for _, pid in ipairs(q.preQuestSingle) do
+                        if self:IsQuestTurnedIn(pid) or self:IsOnQuest(pid) then
+                            chosen = pid
+                            break
+                        end
+                    end
+                    if not chosen then
+                        for _, pid in ipairs(q.preQuestSingle) do
+                            if isCompatible(pid) then
+                                chosen = pid
+                                break
+                            end
+                        end
+                    end
+                    if chosen then collectUpstream(chosen, depth + 1) end
+                end
+                if type(q.preQuestGroup) == "table" and #q.preQuestGroup > 0 then
+                    for _, pid in ipairs(q.preQuestGroup) do
+                        if isCompatible(pid) or self:IsQuestTurnedIn(pid) then
+                            collectUpstream(pid, depth + 1)
+                        end
+                    end
+                end
+            end
+            tinsert(orderedIds, qid)
+        end
+        collectUpstream(focusQuestId, 0)
+    end
+
+    -- 2. Walk forward from the end of `orderedIds` through `nextQuestInChain` / `unlocksByQuest`
+    local curr = orderedIds[#orderedIds]
+    local hops = 0
+    while curr and hops < 14 do
+        hops = hops + 1
+        local q = self:GetQuestData(curr)
+        if not q then break end
+
+        local nextCandidates = {}
+        local function addCand(id)
+            id = tonumber(id)
+            if id and id > 0 and not seen[id] then
+                for _, ex in ipairs(nextCandidates) do if ex == id then return end end
+                nextCandidates[#nextCandidates + 1] = id
+            end
+        end
+        if q.nextQuestInChain and q.nextQuestInChain > 0 then
+            addCand(q.nextQuestInChain)
+        end
+        local unlocks = addon.PayoffAnalyzer and addon.PayoffAnalyzer.unlocksByQuest and addon.PayoffAnalyzer.unlocksByQuest[curr]
+        if type(unlocks) == "table" then
+            for _, uid in ipairs(unlocks) do addCand(uid) end
+        end
+
+        local bestNext = nil
+        for _, nid in ipairs(nextCandidates) do
+            if self:IsQuestTurnedIn(nid) or self:IsOnQuest(nid) or isCompatible(nid) then
+                bestNext = nid
+                break
+            end
+        end
+        if not bestNext then break end
+        seen[bestNext] = true
+        tinsert(orderedIds, bestNext)
+        curr = bestNext
+    end
+
+    -- 3. Hydrate each step with status, context, XP, and physical reward item records
+    local steps = {}
+    local focusStepIdx = 1
+    local totalChainXP = 0
+    local downstreamRewards = {}
+    local seenDownstreamItem = {}
+
+    for idx, qid in ipairs(orderedIds) do
+        if qid == focusQuestId then
+            focusStepIdx = idx
+        end
+    end
+
+    for idx, qid in ipairs(orderedIds) do
+        local q = self:GetQuestData(qid)
+        local state = "UPCOMING"
+        if self:IsQuestTurnedIn(qid) then
+            state = "DONE"
+        elseif self:IsOnQuest(qid) then
+            state = "IN_LOG"
+        elseif qid == focusQuestId then
+            state = "CURRENT"
+        end
+
+        local xp = self:GetQuestXP(qid) or 0
+        if not self:IsQuestTurnedIn(qid) then
+            totalChainXP = totalChainXP + xp
+        end
+
+        local rewards = self:GetRewardItemRecords(qid, dungeonNameHint)
+        if idx >= focusStepIdx then
+            for _, rec in ipairs(rewards) do
+                if not seenDownstreamItem[rec.itemId] then
+                    seenDownstreamItem[rec.itemId] = true
+                    local copy = {}
+                    for k, v in pairs(rec) do copy[k] = v end
+                    copy.fromQuestId = qid
+                    copy.fromQuestName = q and q.name or ("#" .. tostring(qid))
+                    copy.fromStepIndex = idx
+                    tinsert(downstreamRewards, copy)
+                end
+            end
+        end
+
+        tinsert(steps, {
+            index = idx,
+            questId = qid,
+            name = (q and q.name) or ("Quest #" .. tostring(qid)),
+            questLevel = (q and q.questLevel) or 1,
+            requiredLevel = (q and q.requiredLevel) or 1,
+            isDungeon = (q and q.isDungeon) or false,
+            isElite = (q and q.isElite) or false,
+            state = state,
+            xp = xp,
+            rewards = rewards,
+            context = self:GetQuestContextInfo(qid, nil, dungeonNameHint),
+        })
+    end
+
+    return {
+        focusQuestId = focusQuestId,
+        focusStepIndex = focusStepIdx,
+        totalSteps = #steps,
+        totalRemainingXP = totalChainXP,
+        steps = steps,
+        downstreamRewards = downstreamRewards,
+    }
+end
+
+function Adapter:GetQuestContextInfo(questId, refPoint, dungeonNameHint)
+    local q = self:GetQuestData(questId)
+    if not q then return nil end
+
+    local fdjHit = self:FindForeverDungeonJournalEntry(questId, dungeonNameHint)
+    local fdjQ = fdjHit and fdjHit.quest or nil
+
+    local starter = self:ResolveStarterInfo(questId, refPoint)
+    local finisher = self:ResolveFinisherInfo(questId, starter or refPoint)
+
+    local starterZone = starter and self:GetZoneName(starter.areaId, starter.uiMapId) or nil
+    if not starterZone and q.zoneOrSort and q.zoneOrSort > 0 then
+        starterZone = self:GetZoneName(q.zoneOrSort, nil)
+    end
+
+    local pickupText = nil
+    local shortLocation = starterZone
+    if fdjQ and type(fdjQ.pickup) == "string" and fdjQ.pickup ~= "" then
+        pickupText = fdjQ.pickup
+        if fdjQ.pickup:lower():find("inside ", 1, true) then
+            shortLocation = "Inside Dungeon"
+        end
+    elseif starter then
+        if starter.kind == "item_in_bags" then
+            pickupText = string.format("Use [%s] (In Bags)", tostring(starter.itemName or "Item"))
+            shortLocation = "In Bags"
+        elseif starter.kind == "item" then
+            pickupText = string.format("Drops [%s] from %s%s",
+                tostring(starter.itemName or "Item"),
+                tostring(starter.name or "Mob"),
+                starterZone and (" (" .. starterZone .. ")") or "")
+        else
+            pickupText = string.format("%s%s",
+                tostring(starter.name or "Quest Giver"),
+                starterZone and (" (" .. starterZone .. ")") or "")
+        end
+    elseif q.isDungeon or dungeonNameHint then
+        pickupText = "Inside Dungeon"
+        shortLocation = "Inside Dungeon"
+    end
+
+    local turninText = nil
+    if fdjQ and type(fdjQ.turnin) == "string" and fdjQ.turnin ~= "" then
+        turninText = fdjQ.turnin
+    elseif finisher and finisher.name then
+        local finZone = self:GetZoneName(finisher.areaId, finisher.uiMapId)
+        turninText = string.format("%s%s", tostring(finisher.name), finZone and (" (" .. finZone .. ")") or "")
+    end
+
+    local objectiveText = nil
+    if fdjQ and type(fdjQ.objective) == "string" and fdjQ.objective ~= "" then
+        objectiveText = fdjQ.objective
+    elseif type(q.objectivesText) == "table" and #q.objectivesText > 0 then
+        objectiveText = tostring(q.objectivesText[1]):gsub("%s+", " ")
+    elseif type(q.objectivesText) == "string" and q.objectivesText ~= "" then
+        objectiveText = q.objectivesText:gsub("%s+", " ")
+    else
+        local objs = self:ResolveObjectivesInfo(questId, starter or refPoint)
+        if #objs > 0 then
+            local parts = {}
+            for i = 1, math.min(2, #objs) do
+                parts[#parts + 1] = tostring(objs[i].text or objs[i].name)
+            end
+            objectiveText = table.concat(parts, ", ")
+        end
+    end
+    if objectiveText and #objectiveText > 130 then
+        objectiveText = objectiveText:sub(1, 127) .. "..."
+    end
+
+    local noteText = (fdjQ and type(fdjQ.note) == "string" and fdjQ.note ~= "") and fdjQ.note or nil
+    if noteText and #noteText > 140 then
+        noteText = noteText:sub(1, 137) .. "..."
+    end
+
+    -- Collect reward items (both notable Rare/Epic/Upgrade AND green Uncommon choices for decision clarity!)
+    local rewardLabels = {}
+    local seenItems = {}
+    if fdjQ and type(fdjQ.rewardItems) == "table" then
+        for _, ri in ipairs(fdjQ.rewardItems) do
+            local iid, iName, iQual = tonumber(ri[1]), ri[2], tonumber(ri[3]) or 2
+            if iid and iName and not seenItems[iid] then
+                seenItems[iid] = true
+                local col = QUALITY_COLORS[iQual] or "|cffffffff"
+                rewardLabels[#rewardLabels + 1] = string.format("%s[%s]|r", col, tostring(iName))
+            end
+        end
+    end
+    if addon.PayoffAnalyzer and addon.PayoffAnalyzer.rewardsByQuest then
+        local rList = addon.PayoffAnalyzer.rewardsByQuest[questId]
+        if type(rList) == "table" then
+            local qdb = self.QuestieDB
+            local queryItem = qdb and qdb.QueryItemSingle
+            for _, iid in ipairs(rList) do
+                if not seenItems[iid] then
+                    seenItems[iid] = true
+                    local rInfo = addon.PayoffAnalyzer:InspectRewardItem(iid, q.questLevel)
+                    if rInfo and rInfo.tag then
+                        rewardLabels[#rewardLabels + 1] = rInfo.tag
+                    else
+                        local iName, _, iQual
+                        if _G.C_Item and _G.C_Item.GetItemInfo then
+                            iName, _, iQual = _G.C_Item.GetItemInfo(iid)
+                        elseif _G.GetItemInfo then
+                            iName, _, iQual = _G.GetItemInfo(iid)
+                        end
+                        if not iName and type(queryItem) == "function" then
+                            local okN, n = pcall(queryItem, iid, "name")
+                            if okN then iName = n end
+                        end
+                        if iName then
+                            local col = QUALITY_COLORS[tonumber(iQual) or 2] or "|cff1eff00"
+                            rewardLabels[#rewardLabels + 1] = string.format("%s[%s]|r", col, tostring(iName))
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local providerKind, providerLabel = self:GetExternalQuestProvider(questId, (fdjHit and fdjHit.dungeonName) or dungeonNameHint)
+
+    return {
+        questId = questId,
+        name = q.name,
+        questLevel = q.questLevel,
+        requiredLevel = q.requiredLevel,
+        xp = self:GetQuestXP(questId) or 0,
+        shortLocation = shortLocation,
+        pickupText = pickupText,
+        turninText = turninText,
+        objectiveText = objectiveText,
+        noteText = noteText,
+        rewardLabels = rewardLabels,
+        rewardChoice = fdjQ and fdjQ.rewardChoice or false,
+        externalProvider = providerKind,
+        externalLabel = providerLabel,
+        fdjDungeonName = (fdjHit and fdjHit.dungeonName) or dungeonNameHint,
+    }
 end
 
 function Adapter:IsQuestTurnedIn(questId)
@@ -1324,6 +2086,36 @@ function addon:SetDungeonQuestQueued(questId, queued)
     self:RequestGuideReload()
 end
 
+function addon:IsClassQuestQueued(questId)
+    local char = self.charDb and self.charDb.char
+    return char and char.queuedClassQuests and char.queuedClassQuests[questId] or false
+end
+
+function addon:SetClassQuestQueued(questId, queued)
+    local char = self.charDb and self.charDb.char
+    if not char or not questId then return end
+    char.queuedClassQuests = char.queuedClassQuests or {}
+    if queued then
+        char.queuedClassQuests[questId] = true
+    else
+        char.queuedClassQuests[questId] = nil
+    end
+    self:RequestGuideReload()
+end
+
+function addon:GetQueuedClassQuestCount()
+    local char = self.charDb and self.charDb.char
+    local q = char and char.queuedClassQuests
+    if type(q) ~= "table" then return 0 end
+    local count = 0
+    for qid, enabled in pairs(q) do
+        if enabled and not self.Adapter:IsQuestTurnedIn(tonumber(qid)) then
+            count = count + 1
+        end
+    end
+    return count
+end
+
 function addon:HandleSlashCommand(input)
     input = (input or ""):match("^%s*(.-)%s*$"):lower()
     if input == "config" or input == "settings" or input == "options" then
@@ -1380,6 +2172,7 @@ function addon:HandleSlashCommand(input)
             self.charDb.char.dismissedBridges = {}
             self.charDb.char.approvedGuides = {}
             self.charDb.char.queuedDungeonQuests = {}
+            self.charDb.char.queuedClassQuests = {}
             self.charDb.char.activeExcursion = nil
             self.charDb.char.activeBridge = nil
         end

@@ -1066,10 +1066,15 @@ RunTest("Minimal UI corner tab, pop-out side drawer (Guide & Dungeons tabs), and
         function f:IsShown() return self.shown end
         function f:SetScript(ev, fn) self.scripts[ev] = fn end
         function f:CreateTexture()
-            local t = {}
+            local t = { shown = true }
             function t:SetColorTexture() end
             function t:SetHeight() end
+            function t:SetSize() end
             function t:SetPoint() end
+            function t:SetTexture(p) self.texturePath = p end
+            function t:SetTexCoord() end
+            function t:Show() self.shown = true end
+            function t:Hide() self.shown = false end
             return t
         end
         function f:CreateFontString()
@@ -1498,6 +1503,323 @@ RunTest("ChapterBridge detects Lv28 outleveling `25-27` guide, skips `27-28` to 
         BQ.Adapter.QuestieDB.QuestPointers[qid] = nil
     end
     BQ.Adapter:InvalidateCache()
+end)
+
+RunTest("Simultaneous Druid Class Quests (Cure Poison + Aquatic Form) both appear in sidebar, weave full chains into route, and stack back-to-back in Excursions", function()
+    local prevLvl = playerLevel
+    local prevUnitClass = _G.UnitClass
+    playerLevel = 16
+    _G.UnitClass = function() return "Druid", "DRUID", 11 end
+
+    -- Chain A: Cure Poison (96123 -> 96124)
+    MOCK_QUESTS[96123] = {
+        name = "Gathering the Cure",
+        requiredLevel = 14,
+        questLevel = 14,
+        requiredClasses = 1024,
+        zoneOrSort = -263,
+        nextQuestInChain = 96124,
+        startedBy = { { 101 } },
+        objectives = { { { 102, "Earthroot gathered", 5 } } },
+        finishedBy = { { 101 } },
+        xp = 950,
+    }
+    MOCK_QUESTS[96124] = {
+        name = "Curing the Sick",
+        requiredLevel = 14,
+        questLevel = 14,
+        requiredClasses = 1024,
+        zoneOrSort = -263,
+        preQuestSingle = { 96123 },
+        startedBy = { { 101 } },
+        objectives = { { { 102, "Sickly Deer cured", 10 } } },
+        finishedBy = { { 101 } },
+        xp = 1150,
+    }
+    -- Chain B: Aquatic Form (90029 -> 90272)
+    MOCK_QUESTS[90029] = {
+        name = "Trial of the Lake",
+        requiredLevel = 16,
+        questLevel = 16,
+        requiredClasses = 1024,
+        zoneOrSort = -263,
+        nextQuestInChain = 90272,
+        startedBy = { { 103 } },
+        objectives = { { { 102, "Shrine Bauble used", 1 } } },
+        finishedBy = { { 103 } },
+        xp = 1100,
+    }
+    MOCK_QUESTS[90272] = {
+        name = "Trial of the Sea Lion",
+        requiredLevel = 16,
+        questLevel = 16,
+        requiredClasses = 1024,
+        zoneOrSort = -263,
+        preQuestSingle = { 90029 },
+        startedBy = { { 103 } },
+        finishedBy = { { 103 } },
+        xp = 1350,
+    }
+    for _, qid in ipairs({ 96123, 96124, 90029, 90272 }) do
+        BQ.Adapter.QuestieDB.QuestPointers[qid] = true
+    end
+
+    -- Even if the player is already on 96123 AND step 1 of the guide has a passive `.complete 96123,1` line,
+    -- BOTH chains must still show up in `availableClassChains` and render together in the drawer!
+    activeQuests[96123] = true
+    BQ:HandleSlashCommand("reset")
+    BQ.Adapter:InvalidateCache()
+
+    local druidGuide = {
+        key = "Forever||14-17 Darkshore",
+        group = "Forever",
+        name = "14-17 Darkshore",
+        steps = {
+            MakeStep(901, { ".goto 1426,10,10", ".complete 96123,1" }),
+            MakeStep(902, { ".goto 1426,25,10", ">>Quest along the coast" }),
+            MakeStep(903, { ".goto 1426,10,10", ">>Return to Auberdine" }),
+            MakeStep(904, { ".goto 1426,50,10", ">>Head south" }),
+        },
+    }
+    mockRxp.currentGuideSource = druidGuide
+    mockRxp.currentGuide = mockRxp.ProcessGuideTable(druidGuide)
+
+    local avail = BQ.ExcursionManager.availableClassChains or {}
+    local sawCure, sawAquatic = false, false
+    for _, cc in ipairs(avail) do
+        if cc.questId == 96123 then sawCure = true end
+        if cc.questId == 90029 then sawAquatic = true end
+    end
+    assert(sawCure and sawAquatic, "Expected BOTH Cure Poison (96123) and Aquatic Form (90029) in availableClassChains!")
+
+    -- Open Guide drawer and verify BOTH class quest cards render simultaneously
+    BQ:ToggleInspector(true, "guide")
+    local renderedCureRow, renderedAquaticRow = false, false
+    for _, r in ipairs(BQ.drawerFrame.rows) do
+        if r:IsShown() and r.title and r.title.txt then
+            if r.title.txt:find("Gathering the Cure", 1, true) then renderedCureRow = true end
+            if r.title.txt:find("Trial of the Lake", 1, true) then renderedAquaticRow = true end
+        end
+    end
+    assert(renderedCureRow and renderedAquaticRow, "Expected BOTH Druid class quests rendered in the sidebar drawer!")
+
+    -- Verify Route Weaving (`DeferMilestoneToRoute`) weaves the FULL chain including final quest turn-in (90272)!
+    BQ.ExcursionManager:DeferMilestoneToRoute({ rootQuestId = 90029, finalQuestId = 90272 })
+    local sawWoven90029, sawWoven90272Turnin = false, false
+    for _, st in ipairs(mockRxp.currentGuide.steps) do
+        if BQ.StepContainsQuest(st, 90029) then sawWoven90029 = true end
+        if BQ.StepContainsQuest(st, 90272) then
+            local stg = (st.rxpbq.stagesByQuest and st.rxpbq.stagesByQuest[90272]) or st.rxpbq.stage
+            if stg == "turnin" then sawWoven90272Turnin = true end
+        end
+    end
+    assert(sawWoven90029 and sawWoven90272Turnin, "Expected route-queued Class Chain to weave full stages including final turn-in 90272!")
+
+    -- Verify Stacked Excursions: Start Cure Poison, then Stack Aquatic Form onto the same Excursion!
+    mockRxp.GetGuideProgress = function() return 2, 902 end
+    assert(BQ.ExcursionManager:StartExcursion(96123), "Expected first Excursion 96123 to start")
+    assert(BQ.ExcursionManager:StartExcursion(90029), "Expected second Excursion 90029 to stack onto active Excursion")
+
+    local roots = BQ.ExcursionManager:GetExcursionRootIds()
+    assert(#roots == 2 and roots[1] == 96123 and roots[2] == 90029, "Expected 2 stacked Excursion roots (96123, 90029)")
+
+    local excCurePos, excAquaticPos, excRetPos
+    for idx, st in ipairs(mockRxp.currentGuide.steps) do
+        if st.rxpbqExcursion and st.rxpbq then
+            if st.rxpbq.questId == 96124 then excCurePos = excCurePos or idx end
+            if st.rxpbq.questId == 90029 then excAquaticPos = excAquaticPos or idx end
+            if st.rxpbq.stage == "return" then excRetPos = idx end
+        end
+    end
+    assert(excCurePos and excAquaticPos and excRetPos and excCurePos < excAquaticPos and excAquaticPos < excRetPos,
+        "Expected stacked Excursion steps ordered: Cure Poison -> Aquatic Form -> Optimal Return")
+
+    -- Drop just Cure Poison from stacked Excursion -> Aquatic Form stays active!
+    BQ.ExcursionManager:RemoveFromExcursion(96123)
+    local afterDropRoots = BQ.ExcursionManager:GetExcursionRootIds()
+    assert(#afterDropRoots == 1 and afterDropRoots[1] == 90029, "Expected 90029 to remain active after dropping 96123")
+
+    BQ.ExcursionManager:CancelExcursion()
+    mockRxp.GetGuideProgress = function() return 1, nil end
+    activeQuests[96123] = nil
+    playerLevel = prevLvl
+    _G.UnitClass = prevUnitClass
+    for _, qid in ipairs({ 96123, 96124, 90029, 90272 }) do
+        MOCK_QUESTS[qid] = nil
+        BQ.Adapter.QuestieDB.QuestPointers[qid] = nil
+    end
+    BQ:HandleSlashCommand("reset")
+    BQ.Adapter:InvalidateCache()
+end)
+
+RunTest("ForeverDungeonJournal deep-link opens exact quest page for dungeon quests, while non-dungeon quests open GuideWeaver's visual Chain & Loot Window + inline item pills", function()
+    local openedFDJ = nil
+
+    -- 1. Non-dungeon quest (3002 -> ... -> 3005 with Rare Sword 9001 ahead!) opens GuideWeaver's native Chain & Loot Window!
+    _G.ForeverDungeonJournal_NS = nil
+    local okVis, labelVis = BQ.Adapter:OpenExternalQuestView(3002, nil)
+    assert(okVis and labelVis == "Chain & Loot", "Expected non-dungeon quest to open visual Chain & Loot Window, got " .. tostring(labelVis))
+    assert(BQ.chainLootFrame and BQ.chainLootFrame:IsShown(), "Expected RXPBestQuestChainLootFrame shown")
+    assert(#BQ.chainLootFrame.stepRows >= 5, "Expected all 5 steps (3001..3005) rendered in Chain & Loot timeline")
+    assert(BQ.chainLootFrame.lootCards[1] and BQ.chainLootFrame.lootCards[1]:IsShown(),
+        "Expected physical loot card rendered for downstream finale reward Sword of the Ancients (9001)")
+    assert(BQ.chainLootFrame.lootCards[1].icon.texturePath ~= nil, "Expected real item icon texture assigned to loot card")
+    assert(BQ.chainLootFrame.lootCards[1].nameFs.txt:find("Sword of the Ancients", 1, true),
+        "Expected Sword of the Ancients displayed on physical loot card")
+
+    -- Verify inline hoverable item pills inside expanded Guide drawer row too!
+    mockRxp.currentGuideSource = testGuide
+    mockRxp.currentGuide = mockRxp.ProcessGuideTable(testGuide)
+    BQ:ToggleInspector(true, "guide")
+    -- Row 1 in Guide tab is NEEDS YOUR CALL -> 3002 ("Kalimdor Followup")
+    local targetRow = nil
+    for _, r in ipairs(BQ.drawerFrame.rows) do
+        if r:IsShown() and r.title and r.title.txt:find("Kalimdor Followup", 1, true) then
+            targetRow = r
+            break
+        end
+    end
+    assert(targetRow and targetRow.scripts["OnClick"], "Expected clickable Kalimdor Followup row in Guide tab")
+    targetRow.scripts["OnClick"](targetRow, "LeftButton")
+    assert(BQ.expandedRowKey == "cand:3002", "Expected clicking row to expand cand:3002")
+    assert(targetRow.itemPills[1] and targetRow.itemPills[1]:IsShown()
+        and targetRow.itemPills[1].label.txt:find("Sword of the Ancients", 1, true),
+        "Expected physical hoverable item pill for Sword of the Ancients inside expanded drawer card!")
+
+    -- 2. With ForeverDungeonJournal installed -> dungeon quests deep-link directly to exact dungeon wing + quest index!
+    local fdjFrameShown = false
+    _G.ForeverDungeonJournalFrame = { Show = function() fdjFrameShown = true end }
+    _G.ForeverDungeonJournal_NS = {
+        DB = {
+            ["The Deadmines"] = {
+                quests = {
+                    {
+                        id = 7002,
+                        name = "The Defias Brotherhood",
+                        faction = "Alliance",
+                        pickup = "Gryan Stoutmantle, Sentinel Hill, Westfall",
+                        objective = "Bring Edwin VanCleef's head to Gryan Stoutmantle.",
+                        rewardItems = { { 9001, "Chausses of Westfall", 3 } },
+                    },
+                },
+            },
+        },
+        OpenSearchResult = function(payload)
+            openedFDJ = payload
+        end,
+    }
+
+    local ctx = BQ.Adapter:GetQuestContextInfo(7002, nil, "The Deadmines")
+    assert(ctx and ctx.externalProvider == "FDJ" and ctx.externalLabel == "Dungeon Journal",
+        "Expected ForeverDungeonJournal detected as provider for quest 7002")
+    assert(ctx.pickupText:find("Gryan Stoutmantle", 1, true), "Expected FDJ pickup metadata surfaced in context")
+
+    local okFDJ, labelFDJ = BQ.Adapter:OpenExternalQuestView(7002, "The Deadmines")
+    assert(okFDJ and labelFDJ == "Dungeon Journal" and fdjFrameShown, "Expected ForeverDungeonJournalFrame shown")
+    assert(openedFDJ and openedFDJ.kind == "quest" and openedFDJ.mode == "quests"
+        and openedFDJ.dungeonName == "The Deadmines" and openedFDJ.questIndex == 1,
+        "Expected FDJ.OpenSearchResult deep-linked to exact questIndex 1 on The Deadmines")
+
+    -- 3. Test inline row click-to-expand & Dungeon Picker menu in Dungeons tab
+    BQ.DungeonPrep:ResetCache()
+    BQ:ToggleInspector(true, "dungeons")
+    assert(BQ.drawerFrame.rows[1] and BQ.drawerFrame.rows[1].scripts["OnClick"], "Expected clickable Dungeon quest card")
+    BQ.drawerFrame.rows[1].scripts["OnClick"](BQ.drawerFrame.rows[1], "LeftButton")
+    assert(BQ.expandedRowKey == "dung:7002", "Expected clicking Deadmines row to expand inline detail card")
+    assert(BQ.drawerFrame.rows[1].detailText:IsShown() and BQ.drawerFrame.rows[1].detailText.txt:find("Gryan Stoutmantle", 1, true),
+        "Expected expanded inline detail card to display Start / Goal / Chain / Payoff")
+    assert(BQ.drawerFrame.rows[1].detailBtn1:IsShown() and BQ.drawerFrame.rows[1].detailBtn1.label.txt:find("Open Dungeon Journal", 1, true),
+        "Expected 'Open Dungeon Journal' button inside expanded card")
+
+    BQ:ShowDungeonPickerMenu(BQ.drawerFrame.dungPickerBtn)
+    assert(BQ.dungeonPickerMenu and BQ.dungeonPickerMenu:IsShown(), "Expected clickable Dungeon Picker dropdown menu shown")
+
+    -- Clean up mock globals
+    _G.ForeverDungeonJournal_NS = nil
+    _G.ForeverDungeonJournalFrame = nil
+    BQ.DungeonPrep:ResetCache()
+end)
+
+RunTest("10-step outdoor-zone-tagged dungeon chain (`#92753 Destruction in Deadmines` with step 1 completed) is discovered, not hidden by depth>6, and weaves all 8 remaining pre-reqs", function()
+    -- Build 9 outdoor Westfall quests (92742..92752) + item-started 92753 tagged under Westfall (zoneOrSort = 40, NOT 1581!)
+    local chainIds = { 92742, 92744, 92745, 92747, 92748, 92749, 92750, 92751, 92752, 92753 }
+    for i, qid in ipairs(chainIds) do
+        MOCK_QUESTS[qid] = {
+            name = (qid == 92753) and "Destruction in Deadmines" or ("Westfall Chain Step " .. tostring(i)),
+            requiredLevel = 9,
+            questLevel = 16,
+            zoneOrSort = 40, -- Westfall outdoor zone ID (NOT 1581 Deadmines!)
+            -- Intentionally omit preQuestSingle on 92753 to mirror item-started quest bridged via QUEST_PREREQ_CHAINS!
+            preQuestSingle = (i > 1 and qid ~= 92753) and { chainIds[i - 1] } or nil,
+            startedBy = { { 101 } },
+            finishedBy = { { 101 } },
+            xp = 950,
+        }
+        BQ.Adapter.QuestieDB.QuestPointers[qid] = true
+    end
+
+    -- Player already completed step 1 (`92742 Testing the Wells`), leaving 8 outdoor pre-reqs (92744..92752)!
+    completedQuests[92742] = true
+
+    _G.ForeverDungeonJournal_NS = {
+        DB = {
+            ["The Deadmines"] = {
+                level = "17-26",
+                quests = {
+                    { id = 7002, name = "The Defias Brotherhood", faction = "Alliance" },
+                    { id = 92753, name = "Destruction in Deadmines", faction = "Alliance", pickup = "Use Extra-Destructive Explosives" },
+                },
+            },
+        },
+        QUEST_PREREQ_CHAINS = {
+            [92753] = {
+                { id = 92742, name = "Testing the Wells" },
+                { id = 92744, name = "Murloc Gills" },
+                { id = 92745, name = "The State of the Mines" },
+                { id = 92747, name = "Moonbrook Espionage" },
+                { id = 92748, name = "Explosive Consultation" },
+                { id = 92749, name = "A Dynamite Plan" },
+                { id = 92750, name = "Detonation at a Distance" },
+                { id = 92751, name = "Detonation at a Distance" },
+                { id = 92752, name = "Explosive Consultation" },
+                { id = 92753, name = "Destruction in Deadmines" },
+            },
+        },
+        OpenSearchResult = function() end,
+    }
+
+    BQ.Adapter:InvalidateCache()
+    BQ.DungeonPrep:ResetCache()
+
+    local eval = BQ.DungeonPrep:EvaluateDungeon(1581)
+    local found92753 = nil
+    for _, e in ipairs(eval and eval.entries or {}) do
+        if e.questId == 92753 then found92753 = e end
+    end
+    assert(found92753, "Expected outdoor-tagged #92753 Destruction in Deadmines discovered in Deadmines list!")
+    assert(found92753.status == "NEEDS_CHAIN" and #found92753.prereqIds == 8,
+        "Expected all 8 remaining outdoor prerequisites (92744..92752) resolved without hitting depth>6 LOCKED, got " .. tostring(found92753 and #found92753.prereqIds))
+
+    -- Queue #92753 and verify ChainResolver weaves all 8 remaining outdoor steps onto the route!
+    BQ:SetDungeonQuestQueued(92753, true)
+    local wovenGuide = mockRxp.ProcessGuideTable(testGuide)
+    local woveFirstMissing, woveLastMissing = false, false
+    for _, st in ipairs(wovenGuide.steps) do
+        if BQ.StepContainsQuest(st, 92744) then woveFirstMissing = true end
+        if BQ.StepContainsQuest(st, 92752) then woveLastMissing = true end
+    end
+    assert(woveFirstMissing and woveLastMissing, "Expected queued #92753 to weave steps 2..9 (92744..92752) onto route!")
+
+    -- Clean up
+    BQ:SetDungeonQuestQueued(92753, false)
+    completedQuests[92742] = nil
+    _G.ForeverDungeonJournal_NS = nil
+    for _, qid in ipairs(chainIds) do
+        MOCK_QUESTS[qid] = nil
+        BQ.Adapter.QuestieDB.QuestPointers[qid] = nil
+    end
+    BQ.Adapter:InvalidateCache()
+    BQ.DungeonPrep:ResetCache()
 end)
 
 print(string.format("\nALL %d TEST SUITES PASSED SUCCESSFULLY!", passed))

@@ -60,14 +60,50 @@ local function IsQuestCharacterCompatible(questId)
         return false
     end
 
+    if type(q.exclusiveTo) == "table" then
+        for _, exId in ipairs(q.exclusiveTo) do
+            if Adapter:IsQuestTurnedIn(exId) then
+                return false
+            end
+        end
+    end
+
     return true
+end
+
+-- Checks ForeverDungeonJournal's explicit prerequisite chain table (handles item-bridged chains like #92753 Destruction in Deadmines)
+function DungeonPrep:GetExplicitMissingPrereqs(questId)
+    local FDJ = _G.ForeverDungeonJournal_NS
+    local chains = FDJ and FDJ.QUEST_PREREQ_CHAINS
+    local chain = chains and chains[questId]
+    if type(chain) ~= "table" or #chain == 0 then
+        return nil
+    end
+
+    local Adapter = addon.Adapter
+    local missing = {}
+    local seen = {}
+    for _, step in ipairs(chain) do
+        local pid = tonumber(step and step.id)
+        if pid == questId then
+            break
+        end
+        if pid and pid > 0 and not seen[pid] and not (step and step.optional) then
+            local pq = Adapter:GetQuestData(pid)
+            if pq and not Adapter:IsQuestTurnedIn(pid) and IsQuestCharacterCompatible(pid) then
+                seen[pid] = true
+                tinsert(missing, pid)
+            end
+        end
+    end
+    return (#missing > 0) and missing or nil
 end
 
 -- Resolves uncompleted prerequisite quest IDs for `questId` (relaxed level check so upcoming dungeon chains preview cleanly)
 local function TraceMissingPrereqsForPreview(questId, visited, depth)
     local Adapter = addon.Adapter
     depth = depth or 0
-    if depth > 6 then return nil end
+    if depth > 18 then return {} end
 
     visited = visited or {}
     if visited[questId] then return nil end
@@ -231,6 +267,93 @@ function DungeonPrep:EnsureCatalog()
         end
     end
 
+    -- Also merge ForeverDungeonJournal's dungeon quest catalog when installed so outdoor-zone-tagged
+    -- dungeon quests (e.g. #92753 Destruction in Deadmines, #373 The Unsent Letter, class dungeon quests) appear!
+    local FDJ = _G.ForeverDungeonJournal_NS
+    if FDJ and type(FDJ.DB) == "table" then
+        local playerFaction = Adapter:GetPlayerFaction()
+        local classToken = Adapter:GetPlayerClassInfo()
+        local bucketByLowerName = {}
+        local seenQuestInBucket = {}
+        for _, b in pairs(buckets) do
+            bucketByLowerName[b.name:lower()] = b
+            seenQuestInBucket[b.id] = {}
+            for _, existingQid in ipairs(b.questIds) do
+                seenQuestInBucket[b.id][existingQid] = true
+            end
+        end
+
+        local WING_PARENTS = {
+            ["scarlet monastery"] = 796,
+            ["dire maul"]         = 2557,
+            ["stratholme"]        = 2017,
+            ["lower blackrock spire"] = 1583,
+            ["upper blackrock spire"] = 1583,
+        }
+
+        local syntheticId = 900000
+        for pageName, pageData in pairs(FDJ.DB) do
+            if type(pageName) == "string" and not pageName:match("^__")
+                and type(pageData) == "table" and not pageData.previewOnly
+                and type(pageData.quests) == "table" and #pageData.quests > 0
+            then
+                local lp = pageName:lower()
+                local targetBucket = bucketByLowerName[lp]
+                if not targetBucket then
+                    local prefix = lp:match("^([^:]+):")
+                    local mappedAreaId = (prefix and WING_PARENTS[prefix]) or WING_PARENTS[lp]
+                    if mappedAreaId and buckets[mappedAreaId] then
+                        targetBucket = buckets[mappedAreaId]
+                    elseif mappedAreaId and CLASSIC_DUNGEONS[mappedAreaId] then
+                        local preset = CLASSIC_DUNGEONS[mappedAreaId]
+                        targetBucket = {
+                            id = mappedAreaId,
+                            name = preset.name,
+                            minLevel = preset.minLevel,
+                            maxLevel = preset.maxLevel,
+                            hasPresetRange = true,
+                            questIds = {},
+                        }
+                        buckets[mappedAreaId] = targetBucket
+                        bucketByLowerName[preset.name:lower()] = targetBucket
+                        seenQuestInBucket[mappedAreaId] = {}
+                    else
+                        syntheticId = syntheticId + 1
+                        local minL, maxL = 15, 60
+                        if type(pageData.level) == "string" then
+                            local l1, l2 = pageData.level:match("(%d+)%s*%-%s*(%d+)")
+                            if l1 and l2 then minL, maxL = tonumber(l1), tonumber(l2) end
+                        end
+                        targetBucket = {
+                            id = syntheticId,
+                            name = pageName,
+                            minLevel = minL,
+                            maxLevel = maxL,
+                            hasPresetRange = true,
+                            questIds = {},
+                        }
+                        buckets[syntheticId] = targetBucket
+                        bucketByLowerName[lp] = targetBucket
+                        seenQuestInBucket[syntheticId] = {}
+                    end
+                end
+
+                local seenSet = seenQuestInBucket[targetBucket.id]
+                for _, fq in ipairs(pageData.quests) do
+                    local fqid = tonumber(fq and fq.id)
+                    if fqid and fqid > 0 and not seenSet[fqid] then
+                        local facOk = (not fq.faction or fq.faction == "Both" or fq.faction == playerFaction)
+                        local clsOk = (not fq.classOnly or fq.classOnly == classToken)
+                        if facOk and clsOk and Adapter:GetQuestData(fqid) and IsQuestCharacterCompatible(fqid) then
+                            seenSet[fqid] = true
+                            tinsert(targetBucket.questIds, fqid)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
     local list = {}
     for _, b in pairs(buckets) do
         if #b.questIds > 0 then
@@ -319,6 +442,12 @@ function DungeonPrep:EvaluateDungeon(dungeonId)
                 readyCount = readyCount + 1
             else
                 local missing = TraceMissingPrereqsForPreview(qid)
+                if missing and #missing == 0 then
+                    local explicitMissing = self:GetExplicitMissingPrereqs(qid)
+                    if explicitMissing and #explicitMissing > 0 then
+                        missing = explicitMissing
+                    end
+                end
                 if missing == nil then
                     status = "LOCKED"
                 elseif #missing == 0 then
@@ -355,9 +484,17 @@ function DungeonPrep:EvaluateDungeon(dungeonId)
                     end
                 end
 
+                local ctx = Adapter.GetQuestContextInfo and Adapter:GetQuestContextInfo(qid, nil, d.name) or nil
+                local prereqStartZone = nil
+                if #prereqIds > 0 and Adapter.GetQuestContextInfo then
+                    local firstCtx = Adapter:GetQuestContextInfo(prereqIds[1], nil, nil)
+                    prereqStartZone = firstCtx and firstCtx.shortLocation or nil
+                end
+
                 tinsert(entries, {
                     questId = qid,
                     name = q.name,
+                    dungeonName = d.name,
                     questLevel = q.questLevel or d.minLevel,
                     requiredLevel = q.requiredLevel or 1,
                     status = status,
@@ -365,12 +502,35 @@ function DungeonPrep:EvaluateDungeon(dungeonId)
                     isForced = (addon:GetQuestOverride(qid) == "force"),
                     prereqIds = prereqIds,
                     prereqNames = prereqNames,
+                    prereqStartZone = prereqStartZone,
                     chainXP = chainXP,
                     notableRewards = notableRewards,
+                    shortLocation = ctx and ctx.shortLocation or nil,
+                    pickupText = ctx and ctx.pickupText or nil,
+                    turninText = ctx and ctx.turninText or nil,
+                    objectiveText = ctx and ctx.objectiveText or nil,
+                    rewardLabels = ctx and ctx.rewardLabels or nil,
+                    externalLabel = ctx and ctx.externalLabel or nil,
                 })
             end
         end
     end
+
+    local STATUS_ORDER = {
+        NEEDS_CHAIN = 1,
+        READY       = 2,
+        IN_LOG      = 3,
+        DONE        = 4,
+    }
+    table.sort(entries, function(a, b)
+        local sa = STATUS_ORDER[a.status] or 9
+        local sb = STATUS_ORDER[b.status] or 9
+        if sa ~= sb then return sa < sb end
+        if (a.questLevel or 0) ~= (b.questLevel or 0) then
+            return (a.questLevel or 0) < (b.questLevel or 0)
+        end
+        return a.questId < b.questId
+    end)
 
     return {
         dungeon = d,

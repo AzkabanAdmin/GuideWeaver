@@ -2,9 +2,14 @@ package-as: GuideWeaver
 
 enable-nolib-creation: no
 
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown
+
 ignore:
   - README.md
   - DEVELOPMENT.md
+  - CHANGELOG.md
   - LICENSE
   - .gitignore
   - .github
@@ -12,3 +17,4 @@ ignore:
   - dist
   - scripts
   - tests
+  - "Media/wow screenshots"

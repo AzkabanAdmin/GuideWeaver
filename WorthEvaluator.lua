@@ -17,6 +17,13 @@ local WorthEvaluator = {}
 addon.WorthEvaluator = WorthEvaluator
 
 local function MarkSkippedOrAlert(candidate, profile, baseReason)
+    if candidate.isClassChainQueue then
+        candidate.decision = "SKIPPED"
+        candidate.isImportantSkip = false
+        candidate.inject = false
+        candidate.reason = fmt("Queued Class Chain (%s: auto-weaves when passing nearby)", baseReason)
+        return candidate
+    end
     if candidate.isDungeonPrep then
         candidate.decision = "SKIPPED"
         candidate.isImportantSkip = false
@@ -201,13 +208,13 @@ function WorthEvaluator:Evaluate(candidate)
         end
     end
 
-    -- 5. Lookahead proximity cap (Dungeon Prep uses full dungeon detour range so passing through the zone triggers it!)
-    if candidate.isLookahead and not candidate.isDungeonPrep then
+    -- 5. Lookahead proximity cap (Dungeon Prep & Class Chain queues use full detour range so passing through the zone triggers them!)
+    if candidate.isLookahead and not candidate.isDungeonPrep and not candidate.isClassChainQueue then
         local lookaheadLimit = math_min(650, (tonumber(profile.maxDetourYards) or 1800) * 0.5)
         if detourYards > lookaheadLimit then
             candidate.decision = "SKIPPED"
             candidate.inject = false
-            candidate.reason = fmt("Next-chapter quest not near current route (%d yd)", math_floor(detourYards))
+            candidate.reason = fmt("Next-chapter quest not near current route (+%d yd)", math_floor(detourYards))
             return candidate
         end
     end

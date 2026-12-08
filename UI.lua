@@ -1,56 +1,59 @@
 local addonName, addon = ...
 addon = _G.GuideWeaver or _G.RXPBestQuest or addon
 
-local ipairs, tostring = ipairs, tostring
+local pairs, ipairs, tostring, tonumber, type = pairs, ipairs, tostring, tonumber, type
 local fmt = string.format
-local math_floor, math_max, math_min = math.floor, math.max, math.min
+local math_floor, math_max, math_min, math_ceil = math.floor, math.max, math.min, math.ceil
 local tinsert = table.insert
 
 --------------------------------------------------------------------------------
--- UI (Minimalist Sidecar Edition)
+-- UI (Honed Minimalist Sidecar Edition)
 -- 1. Ultra-compact corner tab (`RXPBestQuestBadge`) tucked flush against the
---    edge of RXP's Guide Window (~26-54px wide, zero titlebar clutter).
--- 2. Slim pop-out side drawer (`RXPBestQuestDrawer`, 276px wide, pure native
---    WoW frames: zero AceGUI dependency) that slides out beside RXP when
---    clicked, with:
---      • [Guide] tab: 1-click Skip / Force / Approve + Quest Log meter
---      • [Dungeons] tab: Dungeon Pre-Quest Ready Check & 1-click route queue
---      • [Stock] 1-click toggle to compare unmodified RXP vs. Woven live
--- 3. Tiny right-click quick-skip popup menu directly on the tab.
+--    edge of RXP's Guide Window (~26-56px wide, zero titlebar clutter).
+-- 2. Clean pop-out side drawer (`RXPBestQuestDrawer`, 304px wide, pure native
+--    WoW frames: zero AceGUI dependency) organized for fast decisions:
+--      • [Guide] tab: Grouped sections (Class & Excursions, Needs Your Call,
+--        Woven Into Route, plus a 1-click collapsible Other/Skipped section),
+--        plain-English zone/chain/reward subtitles, and multi-Class-Quest
+--        support (simultaneous route-weaving + stacked Excursions).
+--      • [Dungeons] tab: Clickable Dungeon Picker dropdown (`▼`), grouped
+--        readiness sections, starter NPC/location info, and 1-click deep-link
+--        straight to the exact quest page in Forever Dungeon Journal (or
+--        Questie Quest Details fallback).
+--      • Click ANY quest card to expand an inline detail panel (Start, Goal,
+--        Chain progress, Loot, and [Open in Dungeon Journal / Questie Details]).
+--      • [Bridge] tab: Outleveled Chapter Wrap-Up & Bridge preview.
+--      • [Stock] 1-click toggle to compare unmodified RXP vs. Woven live.
 --------------------------------------------------------------------------------
 local LINK_ICON = "|TInterface/AddOns/GuideWeaver/Media/icon.png:13:13:0:0|t"
+local ICON_READY = "|TInterface/RaidFrame/ReadyCheck-Ready:11:11:0:0|t"
+local ICON_ALERT = "|TInterface/DialogFrame/UI-Dialog-Icon-AlertNew:11:11:0:0|t"
+local ICON_GEAR  = "|TInterface/Buttons/UI-OptionsButton:12:12:0:0|t"
+local ICON_QUEST = "|TInterface/GossipFrame/AvailableQuestIcon:11:11:0:0|t"
 
 local STATUS_SHORT = {
-    INJECT           = "|cff33ff99●|r",
-    FORCED           = "|cff00ccff★|r",
+    INJECT           = "|cff33ff99+|r",
+    FORCED           = "|cff00ccff*|r",
     PENDING_PROMPT   = "|cffffcc33?|r",
     RECOMMENDED_SKIP = "|cffff9933!|r",
-    SKIPPED          = "|cff777777·|r",
-    IGNORED          = "|cffff5555×|r",
+    SKIPPED          = "|cff777777-|r",
+    IGNORED          = "|cffff5555x|r",
 }
 
 local STATUS_LABELS = {
-    INJECT           = "|cff33ff99Injected|r",
-    FORCED           = "|cff00ccffForced|r",
-    PENDING_PROMPT   = "|cffffcc33Needs Approval|r",
-    RECOMMENDED_SKIP = "|cffff9933Important: Far (Skip Rec.)|r",
+    INJECT           = "|cff33ff99Woven Into Route|r",
+    FORCED           = "|cff00ccffForced On|r",
+    PENDING_PROMPT   = "|cffffcc33Awaiting Approval|r",
+    RECOMMENDED_SKIP = "|cffff9933Far Chain (Your Call)|r",
     SKIPPED          = "|cff999999Skipped|r",
     IGNORED          = "|cffff6666Ignored|r",
 }
 
-local DECISION_SORT_PRIORITY = {
-    RECOMMENDED_SKIP = 1,
-    PENDING_PROMPT   = 2,
-    FORCED           = 3,
-    INJECT           = 4,
-    SKIPPED          = 5,
-    IGNORED          = 6,
-}
-
-local DRAWER_WIDTH = 276
-local DRAWER_MIN_HEIGHT = 240
-local DRAWER_MAX_HEIGHT = 340
-local ROW_HEIGHT = 40
+local DRAWER_WIDTH = 304
+local DRAWER_MIN_HEIGHT = 260
+local DRAWER_MAX_HEIGHT = 390
+local ROW_COLLAPSED_HEIGHT = 40
+local HEADER_ROW_HEIGHT = 19
 
 local function ResolveRxpAnchorFrame()
     local rxp = addon.Adapter and addon.Adapter.rxp
@@ -152,7 +155,222 @@ local function FormatCompactXP(xp)
 end
 
 --------------------------------------------------------------------------------
--- Rich Hover Tooltip for Candidate Rows
+-- Shared Physical Item Hover Tooltip (Live Stats + Shift-Compare + Ctrl Try-On)
+--------------------------------------------------------------------------------
+local function HideComparisonTooltips()
+    if _G.ShoppingTooltip1 and _G.ShoppingTooltip1.Hide then _G.ShoppingTooltip1:Hide() end
+    if _G.ShoppingTooltip2 and _G.ShoppingTooltip2.Hide then _G.ShoppingTooltip2:Hide() end
+end
+
+local function ShowPhysicalItemTooltip(owner, rec)
+    if not (rec and _G.GameTooltip and not _G.GameTooltip:IsForbidden()) then return end
+    _G.GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+    _G.GameTooltip:ClearLines()
+
+    local shown = false
+    if rec.hyperlink and type(_G.GameTooltip.SetHyperlink) == "function" then
+        local ok = pcall(_G.GameTooltip.SetHyperlink, _G.GameTooltip, rec.hyperlink)
+        if ok and (_G.GameTooltip.NumLines == nil or _G.GameTooltip:NumLines() > 0) then
+            shown = true
+        end
+    end
+    if not shown and rec.itemId and type(_G.GameTooltip.SetItemByID) == "function" then
+        local ok = pcall(_G.GameTooltip.SetItemByID, _G.GameTooltip, rec.itemId)
+        if ok then shown = true end
+    end
+    if not shown then
+        _G.GameTooltip:AddLine((rec.colorCode or "|cffffffff") .. tostring(rec.name) .. "|r")
+        if rec.slotSummary then
+            _G.GameTooltip:AddLine(rec.slotSummary, 0.75, 0.82, 0.90)
+        end
+        _G.GameTooltip:AddLine("Loading item stats from server...", 0.55, 0.65, 0.75)
+    end
+
+    if rec.upgradePct and rec.upgradePct > 0 then
+        _G.GameTooltip:AddLine(fmt("GuideWeaver: +%d%% Stat Upgrade", rec.upgradePct), 0.2, 1.0, 0.6)
+    end
+    if rec.fromStepIndex and rec.fromQuestName then
+        _G.GameTooltip:AddLine(fmt("Chain Reward: Step %d (%s)", rec.fromStepIndex, tostring(rec.fromQuestName)), 1.0, 0.82, 0.35)
+    end
+    _G.GameTooltip:AddLine("Shift: Compare Equipped  |  Ctrl-Click: 3D Try-On", 0.45, 0.72, 0.95)
+    _G.GameTooltip:Show()
+
+    if _G.IsShiftKeyDown and _G.IsShiftKeyDown() and type(_G.GameTooltip_ShowCompareItem) == "function" then
+        pcall(_G.GameTooltip_ShowCompareItem, _G.GameTooltip)
+    else
+        HideComparisonTooltips()
+    end
+end
+
+local function HandlePhysicalItemClick(rec, fallbackOpenQuestId, dungeonHint)
+    if not rec then return end
+    local link = rec.itemLink or rec.hyperlink
+    if _G.IsControlKeyDown and _G.IsControlKeyDown() and link and type(_G.DressUpItemLink) == "function" then
+        pcall(_G.DressUpItemLink, link)
+        return
+    end
+    if _G.IsShiftKeyDown and _G.IsShiftKeyDown() and link and type(_G.ChatEdit_InsertLink) == "function" then
+        if pcall(_G.ChatEdit_InsertLink, link) then
+            return
+        end
+    end
+    local targetQid = rec.fromQuestId or fallbackOpenQuestId
+    if targetQid then
+        addon.Adapter:OpenExternalQuestView(targetQid, dungeonHint)
+    end
+end
+
+local function AttachShiftCompareWatcher(btn)
+    if not btn or not btn.SetScript then return end
+    btn:SetScript("OnUpdate", function(selfBtn)
+        if not (selfBtn.itemRecord and _G.GameTooltip and _G.GameTooltip:IsOwned(selfBtn)) then
+            return
+        end
+        local shiftDown = (_G.IsShiftKeyDown and _G.IsShiftKeyDown()) and true or false
+        if shiftDown ~= selfBtn.lastShiftState then
+            selfBtn.lastShiftState = shiftDown
+            if shiftDown and type(_G.GameTooltip_ShowCompareItem) == "function" then
+                pcall(_G.GameTooltip_ShowCompareItem, _G.GameTooltip)
+            else
+                HideComparisonTooltips()
+            end
+        end
+    end)
+end
+
+local function StripColorCodes(s)
+    if type(s) ~= "string" then return "" end
+    return (s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", ""))
+end
+
+local function FormatChainTrail(questIds, highlightTargetId, followUpNames)
+    local Adapter = addon.Adapter
+    local parts = {}
+    for _, qid in ipairs(questIds or {}) do
+        local q = Adapter:GetQuestData(qid)
+        local name = (q and q.name) or ("#" .. tostring(qid))
+        if Adapter:IsQuestTurnedIn(qid) then
+            parts[#parts + 1] = "|cff55cc77[Done] " .. name .. "|r"
+        elseif Adapter:IsOnQuest(qid) then
+            parts[#parts + 1] = "|cff33ff99[Log] " .. name .. "|r"
+        elseif highlightTargetId and qid == highlightTargetId then
+            parts[#parts + 1] = "|cffffe088> " .. name .. "|r"
+        else
+            parts[#parts + 1] = "|cffdde6f0" .. name .. "|r"
+        end
+    end
+    if type(followUpNames) == "table" and #followUpNames > 0 then
+        if #followUpNames == 1 then
+            parts[#parts + 1] = "|cff88bbdd" .. tostring(followUpNames[1]) .. "|r"
+        else
+            parts[#parts + 1] = fmt("|cff88bbdd%s (+%d more)|r", tostring(followUpNames[1]), #followUpNames - 1)
+        end
+    end
+    return table.concat(parts, " |cff6688aa->|r ")
+end
+
+local function BuildPlainCandidateSubtitle(cand)
+    local Adapter = addon.Adapter
+    local firstQ = (cand.chainQuestIds and cand.chainQuestIds[1]) or cand.targetQuestId
+    local ctx = Adapter.GetQuestContextInfo and Adapter:GetQuestContextInfo(firstQ, nil, nil) or nil
+    local zone = ctx and ctx.shortLocation or nil
+
+    local locTag
+    local yd = math_floor(cand.detourYards or 0)
+    if yd >= 20000 then
+        locTag = zone and ("Far: " .. zone) or "Other Continent"
+    elseif yd <= 75 then
+        locTag = zone and ("On route • " .. zone) or "On route"
+    else
+        locTag = zone and fmt("+%dyd • %s", yd, zone) or fmt("+%dyd detour", yd)
+    end
+
+    local chainCount = cand.chainQuestIds and #cand.chainQuestIds or 1
+    local xpVal = (cand.fullChainXP and cand.fullChainXP > (cand.totalXP or 0) and cand.decision == "RECOMMENDED_SKIP")
+        and cand.fullChainXP or (cand.totalXP or 0)
+    local xpTag = FormatCompactXP(xpVal)
+
+    local highlight = nil
+    local payoff = cand.payoff
+    if payoff then
+        if payoff.notableRewards and #payoff.notableRewards > 0 then
+            highlight = payoff.notableRewards[1].tag
+        elseif payoff.hasDungeonFinale then
+            highlight = "|cffcc88ffUnlocks Dungeon|r"
+        elseif payoff.followUpCount and payoff.followUpCount >= 1 then
+            highlight = fmt("|cff88ccff+%d follow-up%s|r", payoff.followUpCount, payoff.followUpCount == 1 and "" or "s")
+        end
+    end
+
+    if not highlight then
+        if cand.questLogBlocked then
+            highlight = "|cffff8866Log nearly full|r"
+        elseif cand.hasOutdoorElite and not cand.inject then
+            highlight = "|cffffaa55Elite (Solo)|r"
+        elseif cand.isClassChainQueue and not cand.inject then
+            highlight = "|cff88ccffWeaves when nearby|r"
+        elseif cand.isDungeonPrep and not cand.inject then
+            highlight = "|cffcc88ffWeaves when nearby|r"
+        elseif chainCount > 1 then
+            highlight = fmt("%d-part chain", chainCount)
+        end
+    end
+
+    if highlight then
+        return fmt("|cff66ee99%s|r • %s • %s", xpTag, locTag, highlight)
+    end
+    return fmt("|cff66ee99%s|r • %s", xpTag, locTag)
+end
+
+local function BuildInlineDetailLines(questId, opts)
+    opts = opts or {}
+    local Adapter = addon.Adapter
+    local ctx = Adapter.GetQuestContextInfo and Adapter:GetQuestContextInfo(questId, nil, opts.dungeonName) or nil
+    local lines = {}
+
+    if ctx and ctx.pickupText then
+        tinsert(lines, fmt("|cff77bbffStart:|r |cffe8f0f8%s|r", ctx.pickupText))
+    end
+    if ctx and ctx.objectiveText then
+        tinsert(lines, fmt("|cff77bbffGoal:|r |cffd6e0ea%s|r", ctx.objectiveText))
+    end
+    if opts.chainQuestIds and #opts.chainQuestIds > 0 then
+        local trail = FormatChainTrail(opts.chainQuestIds, opts.highlightTargetId or questId, opts.followUpNames)
+        if trail ~= "" then
+            tinsert(lines, fmt("|cff77bbffChain:|r %s", trail))
+        end
+    end
+
+    local rewardParts = {}
+    local xpToShow = opts.totalXP or (ctx and ctx.xp) or 0
+    if xpToShow > 0 then
+        rewardParts[#rewardParts + 1] = "|cff66ee99" .. FormatCompactXP(xpToShow) .. "|r"
+    end
+    if opts.fullChainXP and opts.fullChainXP > xpToShow then
+        rewardParts[#rewardParts + 1] = fmt("|cffffd166(%s full chain)|r", FormatCompactXP(opts.fullChainXP))
+    end
+    local rLabels = opts.rewardLabels or (ctx and ctx.rewardLabels) or {}
+    if #rLabels > 0 then
+        local maxItems = math_min(3, #rLabels)
+        local itemSlice = {}
+        for i = 1, maxItems do itemSlice[i] = rLabels[i] end
+        rewardParts[#rewardParts + 1] = table.concat(itemSlice, ", ")
+    end
+    if #rewardParts > 0 then
+        tinsert(lines, fmt("|cff77bbffPayoff:|r %s", table.concat(rewardParts, " • ")))
+    end
+
+    if opts.whyText and opts.whyText ~= "" then
+        tinsert(lines, fmt("|cffffcc66Note:|r |cffc8d2dc%s|r", opts.whyText))
+    elseif ctx and ctx.noteText then
+        tinsert(lines, fmt("|cffffcc66Tip:|r |cffc8d2dc%s|r", ctx.noteText))
+    end
+
+    return table.concat(lines, "\n"), ctx
+end
+
+--------------------------------------------------------------------------------
+-- Rich Hover Tooltips (Kept crisp & complementary to click-to-expand)
 --------------------------------------------------------------------------------
 local function ShowCandidateTooltip(owner, cand)
     if not (_G.GameTooltip and not _G.GameTooltip:IsForbidden() and cand) then return end
@@ -165,15 +383,6 @@ local function ShowCandidateTooltip(owner, cand)
         or (STATUS_LABELS[cand.decision] or tostring(cand.decision))
     _G.GameTooltip:AddDoubleLine("Status:", statusText, 0.7, 0.7, 0.7, 1, 1, 1)
 
-    local names = {}
-    for _, qid in ipairs(cand.chainQuestIds or {}) do
-        local q = addon.Adapter:GetQuestData(qid)
-        names[#names + 1] = q and q.name or ("#" .. tostring(qid))
-    end
-    if #names > 0 then
-        _G.GameTooltip:AddLine("Chain: " .. table.concat(names, " -> "), 0.85, 0.92, 1.0, true)
-    end
-
     local detourStr = (cand.detourYards and cand.detourYards >= 20000)
         and "Other Continent / Far"
         or fmt("+%d yd", math_floor(cand.detourYards or 0))
@@ -183,15 +392,13 @@ local function ShowCandidateTooltip(owner, cand)
         0.4, 0.95, 0.6, 0.55, 0.85, 1.0
     )
 
-    if cand.fullChainXP and cand.fullChainXP > (cand.totalXP or 0) then
-        _G.GameTooltip:AddLine(fmt("Full Chain Ahead: +%d XP", cand.fullChainXP), 1.0, 0.82, 0.35)
-    end
     if cand.payoff and cand.payoff.summaryText then
         _G.GameTooltip:AddLine("Payoff: " .. cand.payoff.summaryText, 1.0, 0.78, 0.4, true)
     end
     if cand.reason then
-        _G.GameTooltip:AddLine(cand.reason, 0.72, 0.72, 0.72, true)
+        _G.GameTooltip:AddLine(cand.reason, 0.72, 0.78, 0.84, true)
     end
+    _G.GameTooltip:AddLine("Click card for quest details  |  Right-Click: Open Journal/Details", 0.45, 0.72, 0.95)
     _G.GameTooltip:Show()
 end
 
@@ -201,124 +408,40 @@ local function ShowDungeonEntryTooltip(owner, entry)
     _G.GameTooltip:ClearLines()
     _G.GameTooltip:AddLine(fmt("%s (Lvl %d)", tostring(entry.name), entry.questLevel or 1), 1.0, 0.84, 0.2)
 
+    if entry.pickupText then
+        _G.GameTooltip:AddLine("Start: " .. entry.pickupText, 0.78, 0.88, 1.0, true)
+    end
+    if entry.objectiveText then
+        _G.GameTooltip:AddLine("Goal: " .. entry.objectiveText, 0.86, 0.88, 0.92, true)
+    end
+
     if entry.status == "DONE" then
         _G.GameTooltip:AddLine("Already completed on this character.", 0.45, 0.9, 0.55)
     elseif entry.status == "IN_LOG" then
         _G.GameTooltip:AddLine("Already in your Quest Log: ready for the dungeon!", 0.4, 0.95, 0.65)
     elseif entry.status == "READY" then
-        _G.GameTooltip:AddLine("No missing prerequisites: pick up directly for the dungeon.", 0.6, 0.9, 1.0)
+        _G.GameTooltip:AddLine("No missing prerequisites: pick up directly.", 0.6, 0.9, 1.0)
     elseif entry.status == "NEEDS_CHAIN" then
         _G.GameTooltip:AddLine(fmt("Missing %d outdoor pre-quest(s):", #entry.prereqNames), 1.0, 0.72, 0.3)
         _G.GameTooltip:AddLine("  " .. table.concat(entry.prereqNames, " -> ") .. " -> " .. entry.name, 0.9, 0.9, 0.95, true)
-        _G.GameTooltip:AddLine(fmt("Total Chain Value: +%d XP", entry.chainXP or 0), 0.45, 0.95, 0.65)
-        if entry.isQueued then
-            _G.GameTooltip:AddLine("Queued: Auto-weaves whenever your active guide passes nearby.", 0.4, 0.85, 1.0, true)
-        else
-            _G.GameTooltip:AddLine("Click [Queue] to weave automatically when passing nearby, or [Force] to inject now.", 0.7, 0.8, 0.9, true)
-        end
     end
 
-    if entry.notableRewards and #entry.notableRewards > 0 then
-        local tags = {}
-        for _, r in ipairs(entry.notableRewards) do tags[#tags + 1] = r.tag end
-        _G.GameTooltip:AddLine("Rewards: " .. table.concat(tags, ", "), 1, 1, 1, true)
+    if entry.rewardLabels and #entry.rewardLabels > 0 then
+        _G.GameTooltip:AddLine("Rewards: " .. table.concat(entry.rewardLabels, ", "), 1, 1, 1, true)
     end
+    local extLabel = entry.externalLabel or "Quest Details"
+    _G.GameTooltip:AddLine(fmt("Click card to expand  |  Right-Click: Open %s", extLabel), 0.45, 0.72, 0.95)
     _G.GameTooltip:Show()
 end
 
 --------------------------------------------------------------------------------
--- Compact Right-Click Quick Menu (Zero Taint, Pure Frame)
+-- Compact Popup List Helper (Right-Click Quick Menu & Dungeon Picker Dropdown)
 --------------------------------------------------------------------------------
-function addon:ShowQuickMenu(anchorBtn)
-    if not _G.CreateFrame then return end
-    if self.quickMenu and self.quickMenu:IsShown() then
-        self.quickMenu:Hide()
-        return
-    end
-
-    if not self.quickMenu then
-        local template = _G.BackdropTemplateMixin and "BackdropTemplate" or nil
-        local m = _G.CreateFrame("Frame", "RXPBestQuestQuickMenu", _G.UIParent, template)
-        m:SetFrameStrata("DIALOG")
-        m:SetFrameLevel(120)
-        m:EnableMouse(true)
-        ApplyDarkBackdrop(m, 0.05, 0.08, 0.12, 0.97, 0.22, 0.58, 0.82, 0.9)
-        m.rows = {}
-        self.quickMenu = m
-    end
-
-    local menu = self.quickMenu
-    local items = {}
-
-    local activeBr = self.ChapterBridge and self.ChapterBridge:GetActiveBridge()
-    if activeBr then
-        tinsert(items, {
-            text = "|cff33ff99↩ Cancel Chapter Bridge|r",
-            fn = function() addon.ChapterBridge:CancelBridge() end,
-        })
-    end
-
-    local activeExc = self.ExcursionManager and self.ExcursionManager:GetActiveExcursion()
-    if activeExc then
-        tinsert(items, {
-            text = "|cff33ffcc↩ End Excursion & Return|r",
-            fn = function() addon.ExcursionManager:CancelExcursion() end,
-        })
-    end
-
-    local milestone = self.ExcursionManager and self.ExcursionManager.pendingMilestone
-    if milestone and not activeExc then
-        local mName = tostring(milestone.name)
-        if #mName > 18 then mName = mName:sub(1, 16) .. ".." end
-        tinsert(items, {
-            text = fmt("|cff66ffcc⚡ Go Now ↩:|r %s", mName),
-            fn = function() addon.ExcursionManager:StartExcursion(milestone.rootQuestId) end,
-        })
-    end
-
-    tinsert(items, {
-        text = self.previewStockMode and "|cff33ff99✓ Resume Woven Guide|r" or "|cff88ddffPreview Stock Guide|r",
-        fn = function() addon:ToggleStockPreview() end,
-    })
-
-    local report = self.lastReport
-    if report and report.candidates then
-        for _, cand in ipairs(report.candidates) do
-            if cand.inject or cand.previewSuppressed then
-                local qid = cand.targetQuestId
-                local qName = tostring(cand.targetQuestName)
-                if #qName > 22 then qName = qName:sub(1, 20) .. ".." end
-                tinsert(items, {
-                    text = fmt("|cffff7777× Skip:|r %s", qName),
-                    fn = function() addon:SetQuestOverride(qid, "ignore") end,
-                })
-            elseif cand.decision == "RECOMMENDED_SKIP" then
-                local qid = cand.targetQuestId
-                local qName = tostring(cand.targetQuestName)
-                if #qName > 20 then qName = qName:sub(1, 18) .. ".." end
-                tinsert(items, {
-                    text = fmt("|cff55ddff+ Force:|r %s", qName),
-                    fn = function() addon:SetQuestOverride(qid, "force") end,
-                })
-            end
-        end
-    end
-
-    tinsert(items, {
-        text = "|cffffcc55⏩ Chapter Bridge (Outlevel)|r",
-        fn = function() addon:ToggleInspector(true, "bridge") end,
-    })
-    tinsert(items, {
-        text = "|cffcc99ffDungeon Prep Check|r",
-        fn = function() addon:ToggleInspector(true, "dungeons") end,
-    })
-    tinsert(items, {
-        text = "|cffccccccSettings (/rxpbq config)|r",
-        fn = function() addon:OpenSettings() end,
-    })
-
+local function PopulatePopupMenu(menu, anchorBtn, items, width)
     local rowH = 20
-    local width = 196
+    width = width or 212
+    menu.rows = menu.rows or {}
+
     for idx, item in ipairs(items) do
         local r = menu.rows[idx]
         if not r then
@@ -326,11 +449,22 @@ function addon:ShowQuickMenu(anchorBtn)
             r.label:ClearAllPoints()
             r.label:SetPoint("LEFT", r, "LEFT", 6, 0)
             r.label:SetJustifyH("LEFT")
+            r.label:SetWidth(width - 18)
+            r.label:SetWordWrap(false)
             menu.rows[idx] = r
         end
         r:SetPoint("TOPLEFT", menu, "TOPLEFT", 4, -4 - ((idx - 1) * rowH))
         r:SetWidth(width - 8)
+        r.label:SetWidth(width - 18)
         r.label:SetText(item.text)
+        r.UpdateVisualState = function(b)
+            if item.active then
+                ApplyDarkBackdrop(b, 0.15, 0.29, 0.42, 1.0, 0.35, 0.78, 1.0, 0.92)
+            else
+                ApplyDarkBackdrop(b, 0.10, 0.15, 0.21, 0.95, 0.22, 0.44, 0.62, 0.65)
+            end
+        end
+        r:UpdateVisualState()
         r:SetScript("OnClick", function()
             menu:Hide()
             item.fn()
@@ -349,6 +483,177 @@ function addon:ShowQuickMenu(anchorBtn)
         menu:SetPoint("TOPLEFT", anchorBtn, "BOTTOMLEFT", 0, -2)
     end
     menu:Show()
+end
+
+function addon:ShowDungeonPickerMenu(anchorBtn)
+    if not _G.CreateFrame then return end
+    if self.dungeonPickerMenu and self.dungeonPickerMenu:IsShown() then
+        self.dungeonPickerMenu:Hide()
+        return
+    end
+
+    if not self.dungeonPickerMenu then
+        local template = _G.BackdropTemplateMixin and "BackdropTemplate" or nil
+        local m = _G.CreateFrame("Frame", "RXPBestQuestDungeonPicker", _G.UIParent, template)
+        m:SetFrameStrata("DIALOG")
+        m:SetFrameLevel(130)
+        m:EnableMouse(true)
+        m:SetClampedToScreen(true)
+        ApplyDarkBackdrop(m, 0.04, 0.07, 0.11, 0.98, 0.24, 0.62, 0.86, 0.95)
+        self.dungeonPickerMenu = m
+        if type(_G.UISpecialFrames) == "table" then
+            tinsert(_G.UISpecialFrames, "RXPBestQuestDungeonPicker")
+        end
+    end
+
+    local items = {}
+    if self.activeDrawerTab == "bridge" and self.ChapterBridge then
+        local rxp = self.Adapter and self.Adapter.rxp
+        local curGuide = rxp and rxp.currentGuide
+        if curGuide and not curGuide.empty then
+            local stepCoords = self.RoutePlanner:BuildStepCoordinateMap(curGuide)
+            for hop = 1, 5 do
+                local ev = self.ChapterBridge:EvaluateBridge(curGuide, 1, stepCoords, hop)
+                if not (ev and ev.hasNextGuide and ev.targetInfo and ev.hopIndex == hop) then
+                    break
+                end
+                local hIdx = hop
+                tinsert(items, {
+                    active = (self.selectedBridgeHop == hIdx),
+                    text = fmt(">> %s", tostring(ev.targetInfo.displayName)),
+                    fn = function()
+                        self.selectedBridgeHop = hIdx
+                        self:PopulateDrawer()
+                    end,
+                })
+            end
+        end
+    else
+        local list = self.DungeonPrep and self.DungeonPrep:GetDungeons() or {}
+        local recIdx = self.DungeonPrep and self.DungeonPrep:GetRecommendedDungeonIndex() or 1
+        for idx, d in ipairs(list) do
+            local dIdx = idx
+            local eval = self.DungeonPrep:EvaluateDungeon(d.id)
+            local statusBadge = ""
+            if eval then
+                if eval.needsChainCount > 0 then
+                    statusBadge = fmt(" |cffffaa33(%d pre)|r", eval.needsChainCount)
+                elseif eval.readyCount > 0 then
+                    statusBadge = fmt(" |cff55ee99(%d rdy)|r", eval.readyCount)
+                elseif eval.doneCount > 0 then
+                    statusBadge = " |cff77aa88(Done)|r"
+                end
+            end
+            local star = (dIdx == recIdx) and "|cffffd100*|r " or ""
+            tinsert(items, {
+                active = (self.selectedDungeonIdx == dIdx),
+                text = fmt("%s%s |cff99aabb%d-%d|r%s", star, d.name, d.minLevel, d.maxLevel, statusBadge),
+                fn = function()
+                    self.selectedDungeonIdx = dIdx
+                    self.expandedRowKey = nil
+                    self:PopulateDrawer()
+                end,
+            })
+        end
+    end
+
+    if #items > 0 then
+        PopulatePopupMenu(self.dungeonPickerMenu, anchorBtn, items, 244)
+    end
+end
+
+function addon:ShowQuickMenu(anchorBtn)
+    if not _G.CreateFrame then return end
+    if self.quickMenu and self.quickMenu:IsShown() then
+        self.quickMenu:Hide()
+        return
+    end
+
+    if not self.quickMenu then
+        local template = _G.BackdropTemplateMixin and "BackdropTemplate" or nil
+        local m = _G.CreateFrame("Frame", "RXPBestQuestQuickMenu", _G.UIParent, template)
+        m:SetFrameStrata("DIALOG")
+        m:SetFrameLevel(125)
+        m:EnableMouse(true)
+        ApplyDarkBackdrop(m, 0.05, 0.08, 0.12, 0.97, 0.22, 0.58, 0.82, 0.9)
+        m.rows = {}
+        self.quickMenu = m
+    end
+
+    local items = {}
+
+    local activeBr = self.ChapterBridge and self.ChapterBridge:GetActiveBridge()
+    if activeBr then
+        tinsert(items, {
+            text = "|cff33ff99<< Cancel Chapter Bridge|r",
+            fn = function() addon.ChapterBridge:CancelBridge() end,
+        })
+    end
+
+    local activeExc = self.ExcursionManager and self.ExcursionManager:GetActiveExcursion()
+    if activeExc then
+        tinsert(items, {
+            text = "|cff33ffcc<< End Excursion & Return|r",
+            fn = function() addon.ExcursionManager:CancelExcursion() end,
+        })
+    end
+
+    local classChains = self.ExcursionManager and self.ExcursionManager.availableClassChains or {}
+    for _, cc in ipairs(classChains) do
+        if not (self.ExcursionManager and self.ExcursionManager:IsChainInActiveExcursion(cc.questId)) then
+            local mName = tostring(cc.name)
+            if #mName > 18 then mName = mName:sub(1, 16) .. ".." end
+            local qid = cc.questId
+            local verb = activeExc and "+Stack:" or "Go Now:"
+            tinsert(items, {
+                text = fmt("|cff66ffcc* %s|r %s", verb, mName),
+                fn = function() addon.ExcursionManager:StartExcursion(qid) end,
+            })
+        end
+    end
+
+    tinsert(items, {
+        text = self.previewStockMode and "|cff33ff99+ Resume Woven Guide|r" or "|cff88ddffPreview Stock Guide|r",
+        fn = function() addon:ToggleStockPreview() end,
+    })
+
+    local report = self.lastReport
+    if report and report.candidates then
+        for _, cand in ipairs(report.candidates) do
+            if cand.inject or cand.previewSuppressed then
+                local qid = cand.targetQuestId
+                local qName = tostring(cand.targetQuestName)
+                if #qName > 22 then qName = qName:sub(1, 20) .. ".." end
+                tinsert(items, {
+                    text = fmt("|cffff7777x Skip:|r %s", qName),
+                    fn = function() addon:SetQuestOverride(qid, "ignore") end,
+                })
+            elseif cand.decision == "RECOMMENDED_SKIP" then
+                local qid = cand.targetQuestId
+                local qName = tostring(cand.targetQuestName)
+                if #qName > 20 then qName = qName:sub(1, 18) .. ".." end
+                tinsert(items, {
+                    text = fmt("|cff55ddff+ Force:|r %s", qName),
+                    fn = function() addon:SetQuestOverride(qid, "force") end,
+                })
+            end
+        end
+    end
+
+    tinsert(items, {
+        text = "|cffffcc55>> Chapter Bridge (Outlevel)|r",
+        fn = function() addon:ToggleInspector(true, "bridge") end,
+    })
+    tinsert(items, {
+        text = "|cffcc99ffDungeon Prep Check|r",
+        fn = function() addon:ToggleInspector(true, "dungeons") end,
+    })
+    tinsert(items, {
+        text = "|cffccccccSettings (/gw config)|r",
+        fn = function() addon:OpenSettings() end,
+    })
+
+    PopulatePopupMenu(self.quickMenu, anchorBtn, items, 212)
 end
 
 --------------------------------------------------------------------------------
@@ -389,7 +694,7 @@ function addon:InitializeUI()
             )
             if (report.importantSkipCount or 0) > 0 then
                 _G.GameTooltip:AddLine(
-                    fmt("! %d far chain(s) skipped: forfeits rewards ahead", report.importantSkipCount),
+                    fmt("! %d far chain(s) need your call (rewards ahead)", report.importantSkipCount),
                     1.0, 0.65, 0.2
                 )
             end
@@ -403,13 +708,18 @@ function addon:InitializeUI()
             end
         end
 
+        local cChains = addon.ExcursionManager and addon.ExcursionManager.availableClassChains or {}
+        if #cChains > 0 then
+            _G.GameTooltip:AddLine(fmt("* %d Class Quest chain(s) available", #cChains), 0.4, 1.0, 0.82)
+        end
+
         local qDung = addon.DungeonPrep and addon.DungeonPrep:GetTotalQueuedCount() or 0
         if qDung > 0 then
             _G.GameTooltip:AddLine(fmt("Dungeon Prep: %d pre-chain(s) queued", qDung), 0.8, 0.6, 1.0)
         end
 
         _G.GameTooltip:AddLine(" ")
-        _G.GameTooltip:AddLine("Click: Pop-Out Tab  |  Alt-Click: Stock Preview  |  Right-Click: Quick Skip", 0.55, 0.75, 0.95)
+        _G.GameTooltip:AddLine("Click: Open Sidecar  |  Alt-Click: Stock  |  Right-Click: Quick Menu", 0.55, 0.75, 0.95)
         _G.GameTooltip:Show()
     end)
 
@@ -438,7 +748,6 @@ function addon:InitializeUI()
     self.badgeFrame = btn
     self:RefreshUI()
 
-    -- Ensure UI re-anchors if RXP's v2/v1 Guide Window finishes showing slightly after ProcessGuideTable on login
     if _G.C_Timer and _G.C_Timer.After then
         _G.C_Timer.After(0.6, function() addon:SafeCall("RefreshUI", addon.RefreshUI, addon) end)
         _G.C_Timer.After(2.5, function() addon:SafeCall("RefreshUI", addon.RefreshUI, addon) end)
@@ -455,76 +764,83 @@ function addon:EnsureDrawer()
 
     local template = _G.BackdropTemplateMixin and "BackdropTemplate" or nil
     local d = _G.CreateFrame("Frame", "RXPBestQuestDrawer", _G.UIParent, template)
-    d:SetSize(DRAWER_WIDTH, 286)
+    d:SetSize(DRAWER_WIDTH, 310)
     d:SetFrameStrata("MEDIUM")
     d:SetFrameLevel(60)
     d:EnableMouse(true)
     d:SetClampedToScreen(true)
-    ApplyDarkBackdrop(d, 0.05, 0.07, 0.10, 0.95, 0.20, 0.54, 0.78, 0.90)
+    ApplyDarkBackdrop(d, 0.04, 0.07, 0.10, 0.96, 0.20, 0.54, 0.78, 0.92)
 
     if type(_G.UISpecialFrames) == "table" then
         tinsert(_G.UISpecialFrames, "RXPBestQuestDrawer")
     end
 
     -- Top Header Bar (22px): [Guide] [Bridge] [Dungeons] ... [Stock] [⚙] [×]
-    local tabGuide = CreateMiniPillButton(d, 46, 18, "Guide")
+    local tabGuide = CreateMiniPillButton(d, 50, 18, "Guide")
     tabGuide:SetPoint("TOPLEFT", d, "TOPLEFT", 5, -4)
+    tabGuide.tooltipText = "Active route weaving, Class Quests & chain decisions"
     tabGuide:SetScript("OnClick", function()
         self.activeDrawerTab = "guide"
+        if self.dungeonPickerMenu then self.dungeonPickerMenu:Hide() end
         self:PopulateDrawer()
     end)
     d.tabGuide = tabGuide
 
-    local tabBridge = CreateMiniPillButton(d, 50, 18, "Bridge")
+    local tabBridge = CreateMiniPillButton(d, 52, 18, "Bridge")
     tabBridge:SetPoint("LEFT", tabGuide, "RIGHT", 2, 0)
     tabBridge.tooltipText = "Outleveled Chapter Wrap-Up & Bridge into next guide"
     tabBridge:SetScript("OnClick", function()
         self.activeDrawerTab = "bridge"
         self.selectedBridgeHop = nil
+        if self.dungeonPickerMenu then self.dungeonPickerMenu:Hide() end
         self:PopulateDrawer()
     end)
     d.tabBridge = tabBridge
 
-    local tabDungeons = CreateMiniPillButton(d, 60, 18, "Dungeons")
+    local tabDungeons = CreateMiniPillButton(d, 66, 18, "Dungeons")
     tabDungeons:SetPoint("LEFT", tabBridge, "RIGHT", 2, 0)
+    tabDungeons.tooltipText = "Dungeon Quest Checklist & Forever Dungeon Journal links"
     tabDungeons:SetScript("OnClick", function()
         self.activeDrawerTab = "dungeons"
         if not self.selectedDungeonIdx and addon.DungeonPrep then
             self.selectedDungeonIdx = addon.DungeonPrep:GetRecommendedDungeonIndex()
         end
+        if self.dungeonPickerMenu then self.dungeonPickerMenu:Hide() end
         self:PopulateDrawer()
     end)
     d.tabDungeons = tabDungeons
 
-    local closeBtn = CreateMiniPillButton(d, 20, 18, "×")
+    local closeBtn = CreateMiniPillButton(d, 20, 18, "x")
     closeBtn:SetPoint("TOPRIGHT", d, "TOPRIGHT", -4, -4)
     closeBtn.tooltipText = "Close (/gw)"
     closeBtn:SetScript("OnClick", function()
+        if self.dungeonPickerMenu then self.dungeonPickerMenu:Hide() end
         d:Hide()
         addon:RefreshUI()
     end)
 
-    local gearBtn = CreateMiniPillButton(d, 22, 18, "⚙")
+    local gearBtn = CreateMiniPillButton(d, 22, 18, ICON_GEAR)
     gearBtn:SetPoint("RIGHT", closeBtn, "LEFT", -2, 0)
     gearBtn.tooltipText = "Settings (/gw config)"
     gearBtn:SetScript("OnClick", function() addon:OpenSettings() end)
 
-    local stockBtn = CreateMiniPillButton(d, 42, 18, "Stock")
+    local stockBtn = CreateMiniPillButton(d, 44, 18, "Stock")
     stockBtn:SetPoint("RIGHT", gearBtn, "LEFT", -2, 0)
-    stockBtn.tooltipText = "Toggle unmodified Stock guide preview"
+    stockBtn.tooltipText = "Toggle unmodified Stock RXP guide preview"
     stockBtn:SetScript("OnClick", function() addon:ToggleStockPreview() end)
     d.stockBtn = stockBtn
 
     -- Compact Sub-Header Bar (20px)
     local subText = d:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     subText:SetPoint("TOPLEFT", d, "TOPLEFT", 7, -26)
-    subText:SetWidth(175)
+    subText:SetWidth(205)
     subText:SetJustifyH("LEFT")
     d.subText = subText
 
     local prevDungBtn = CreateMiniPillButton(d, 18, 16, "<")
     prevDungBtn:SetPoint("TOPLEFT", d, "TOPLEFT", 5, -25)
     prevDungBtn:SetScript("OnClick", function()
+        if self.dungeonPickerMenu then self.dungeonPickerMenu:Hide() end
         if self.activeDrawerTab == "bridge" then
             if (self.selectedBridgeHop or 1) > 1 then
                 self.selectedBridgeHop = (self.selectedBridgeHop or 1) - 1
@@ -535,20 +851,28 @@ function addon:EnsureDrawer()
         local list = addon.DungeonPrep and addon.DungeonPrep:GetDungeons() or {}
         if #list > 0 then
             self.selectedDungeonIdx = ((self.selectedDungeonIdx or 1) - 2) % #list + 1
+            self.expandedRowKey = nil
             self:PopulateDrawer()
         end
     end)
     d.prevDungBtn = prevDungBtn
 
-    local dungTitle = d:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    dungTitle:SetPoint("LEFT", prevDungBtn, "RIGHT", 4, 0)
-    dungTitle:SetWidth(148)
-    dungTitle:SetJustifyH("CENTER")
-    d.dungTitle = dungTitle
+    -- Clickable Picker Pill (replaces static label so clicking opens full Dungeon / Chapter list!)
+    local dungPickerBtn = CreateMiniPillButton(d, 174, 16, "")
+    dungPickerBtn:SetPoint("LEFT", prevDungBtn, "RIGHT", 3, 0)
+    dungPickerBtn.label:SetWidth(166)
+    dungPickerBtn.label:SetWordWrap(false)
+    dungPickerBtn.tooltipText = "Click to pick from full list"
+    dungPickerBtn:SetScript("OnClick", function(selfBtn)
+        addon:ShowDungeonPickerMenu(selfBtn)
+    end)
+    d.dungPickerBtn = dungPickerBtn
+    d.dungTitle = dungPickerBtn.label
 
     local nextDungBtn = CreateMiniPillButton(d, 18, 16, ">")
-    nextDungBtn:SetPoint("LEFT", dungTitle, "RIGHT", 4, 0)
+    nextDungBtn:SetPoint("LEFT", dungPickerBtn, "RIGHT", 3, 0)
     nextDungBtn:SetScript("OnClick", function()
+        if self.dungeonPickerMenu then self.dungeonPickerMenu:Hide() end
         if self.activeDrawerTab == "bridge" then
             self.selectedBridgeHop = (self.selectedBridgeHop or 1) + 1
             self:PopulateDrawer()
@@ -557,6 +881,7 @@ function addon:EnsureDrawer()
         local list = addon.DungeonPrep and addon.DungeonPrep:GetDungeons() or {}
         if #list > 0 then
             self.selectedDungeonIdx = (self.selectedDungeonIdx or 1) % #list + 1
+            self.expandedRowKey = nil
             self:PopulateDrawer()
         end
     end)
@@ -584,6 +909,7 @@ function addon:EnsureDrawer()
     scroll:SetScrollChild(content)
     d.content = content
     d.rows = {}
+    d.headers = {}
 
     local emptyText = content:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     emptyText:SetPoint("TOPLEFT", content, "TOPLEFT", 4, -8)
@@ -593,6 +919,8 @@ function addon:EnsureDrawer()
 
     d:Hide()
     self.activeDrawerTab = "guide"
+    self.showSkippedInDrawer = false
+    self.expandedRowKey = nil
     self.drawerFrame = d
     return d
 end
@@ -604,17 +932,57 @@ function addon:AnchorDrawer()
 
     d:ClearAllPoints()
     if anchor and anchor:IsShown() then
-        local h = anchor.GetHeight and anchor:GetHeight() or 286
-        d:SetHeight(math_max(DRAWER_MIN_HEIGHT, math_min(DRAWER_MAX_HEIGHT, h)))
+        local h = anchor.GetHeight and anchor:GetHeight() or 320
+        d:SetHeight(math_max(DRAWER_MIN_HEIGHT, math_min(DRAWER_MAX_HEIGHT, math_max(h, 310))))
         if ShouldDockLeftOf(anchor, DRAWER_WIDTH + 6) then
             d:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -2, 0)
         else
             d:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 2, 0)
         end
     else
-        d:SetHeight(286)
+        d:SetHeight(320)
         d:SetPoint("CENTER", _G.UIParent, "CENTER", 0, 0)
     end
+end
+
+local function AcquireSectionHeader(drawer, index)
+    local hdr = drawer.headers[index]
+    if hdr then
+        hdr:Show()
+        return hdr
+    end
+
+    local template = _G.BackdropTemplateMixin and "BackdropTemplate" or nil
+    hdr = _G.CreateFrame("Button", nil, drawer.content, template)
+    hdr:SetSize(DRAWER_WIDTH - 32, HEADER_ROW_HEIGHT - 2)
+    ApplyDarkBackdrop(hdr, 0.06, 0.11, 0.16, 0.78, 0.16, 0.34, 0.50, 0.40)
+
+    local title = hdr:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    title:SetPoint("LEFT", hdr, "LEFT", 6, 0)
+    title:SetWidth(DRAWER_WIDTH - 44)
+    title:SetJustifyH("LEFT")
+    title:SetWordWrap(false)
+    hdr.title = title
+
+    drawer.headers[index] = hdr
+    return hdr
+end
+
+local CARD_STYLES = {
+    class    = { 0.06, 0.13, 0.16, 0.92,  0.22, 0.74, 0.68, 0.85 },
+    decision = { 0.11, 0.10, 0.08, 0.92,  0.86, 0.58, 0.18, 0.88 },
+    woven    = { 0.07, 0.12, 0.15, 0.90,  0.20, 0.56, 0.46, 0.75 },
+    ready    = { 0.07, 0.11, 0.16, 0.88,  0.20, 0.48, 0.70, 0.68 },
+    muted    = { 0.06, 0.09, 0.13, 0.76,  0.14, 0.24, 0.34, 0.45 },
+    expanded = { 0.07, 0.13, 0.19, 0.97,  0.34, 0.78, 1.00, 0.95 },
+}
+
+local function ApplyCardStyle(row, styleKey, isExpanded)
+    local s = isExpanded and CARD_STYLES.expanded or (CARD_STYLES[styleKey] or CARD_STYLES.ready)
+    row.UpdateVisualState = function(r)
+        ApplyDarkBackdrop(r, s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8])
+    end
+    row:UpdateVisualState()
 end
 
 local function AcquireDrawerRow(drawer, index)
@@ -624,33 +992,61 @@ local function AcquireDrawerRow(drawer, index)
         return row
     end
 
+    local rowW = DRAWER_WIDTH - 32
     local template = _G.BackdropTemplateMixin and "BackdropTemplate" or nil
-    row = _G.CreateFrame("Frame", nil, drawer.content, template)
-    row:SetSize(DRAWER_WIDTH - 32, ROW_HEIGHT - 2)
+    row = _G.CreateFrame("Button", nil, drawer.content, template)
+    row:SetSize(rowW, ROW_COLLAPSED_HEIGHT - 2)
+    row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     ApplyDarkBackdrop(row, 0.08, 0.11, 0.16, 0.85, 0.16, 0.30, 0.44, 0.55)
     row:EnableMouse(true)
 
     local title = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    title:SetPoint("TOPLEFT", row, "TOPLEFT", 5, -4)
-    title:SetWidth(156)
+    title:SetPoint("TOPLEFT", row, "TOPLEFT", 6, -4)
+    title:SetWidth(rowW - 96)
     title:SetJustifyH("LEFT")
     title:SetWordWrap(false)
     row.title = title
 
     local sub = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    sub:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 5, 4)
-    sub:SetWidth(232)
+    sub:SetPoint("TOPLEFT", row, "TOPLEFT", 6, -21)
+    sub:SetWidth(rowW - 12)
     sub:SetJustifyH("LEFT")
     sub:SetWordWrap(false)
     row.sub = sub
 
-    row.btn1 = CreateMiniPillButton(row, 42, 15, "")
+    row.btn1 = CreateMiniPillButton(row, 44, 15, "")
     row.btn1:SetPoint("TOPRIGHT", row, "TOPRIGHT", -3, -3)
 
     row.btn2 = CreateMiniPillButton(row, 42, 15, "")
     row.btn2:SetPoint("RIGHT", row.btn1, "LEFT", -2, 0)
 
-    row:SetScript("OnLeave", function()
+    -- Inline Expandable Detail Section (hidden when collapsed)
+    local detailDiv = row:CreateTexture(nil, "ARTWORK")
+    detailDiv:SetColorTexture(0.24, 0.54, 0.78, 0.35)
+    detailDiv:SetHeight(1)
+    detailDiv:SetPoint("TOPLEFT", row, "TOPLEFT", 5, -37)
+    detailDiv:SetPoint("TOPRIGHT", row, "TOPRIGHT", -5, -37)
+    row.detailDiv = detailDiv
+
+    local detailText = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    detailText:SetPoint("TOPLEFT", row, "TOPLEFT", 7, -42)
+    detailText:SetWidth(rowW - 14)
+    detailText:SetJustifyH("LEFT")
+    detailText:SetWordWrap(true)
+    row.detailText = detailText
+
+    row.detailBtn1 = CreateMiniPillButton(row, 134, 16, "")
+    row.detailBtn1:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 6, 4)
+
+    row.detailBtn2 = CreateMiniPillButton(row, 114, 16, "")
+    row.detailBtn2:SetPoint("LEFT", row.detailBtn1, "RIGHT", 4, 0)
+
+    row.itemPills = {}
+
+    row:SetScript("OnLeave", function(selfRow)
+        if selfRow.UpdateVisualState then
+            selfRow:UpdateVisualState()
+        end
         if _G.GameTooltip and not _G.GameTooltip:IsForbidden() then
             _G.GameTooltip:Hide()
         end
@@ -660,6 +1056,196 @@ local function AcquireDrawerRow(drawer, index)
     return row
 end
 
+local function AcquireInlineItemPill(row, idx)
+    local pill = row.itemPills[idx]
+    if pill then
+        pill:Show()
+        return pill
+    end
+
+    local rowW = DRAWER_WIDTH - 32
+    local template = _G.BackdropTemplateMixin and "BackdropTemplate" or nil
+    pill = _G.CreateFrame("Button", nil, row, template)
+    pill:SetSize(rowW - 14, 21)
+    pill:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    ApplyDarkBackdrop(pill, 0.04, 0.08, 0.12, 0.96, 0.22, 0.56, 0.36, 0.80)
+
+    local icon = pill:CreateTexture(nil, "ARTWORK")
+    if icon.SetSize then icon:SetSize(17, 17) end
+    icon:SetPoint("LEFT", pill, "LEFT", 3, 0)
+    if icon.SetTexCoord then icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
+    pill.icon = icon
+
+    local label = pill:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    label:SetPoint("LEFT", pill, "LEFT", 24, 0)
+    label:SetWidth(rowW - 42)
+    label:SetJustifyH("LEFT")
+    label:SetWordWrap(false)
+    pill.label = label
+
+    pill:SetScript("OnEnter", function(selfBtn)
+        selfBtn.lastShiftState = nil
+        if selfBtn.SetBackdropColor then
+            selfBtn:SetBackdropColor(0.10, 0.18, 0.26, 1.0)
+        end
+        ShowPhysicalItemTooltip(selfBtn, selfBtn.itemRecord)
+    end)
+    pill:SetScript("OnLeave", function(selfBtn)
+        selfBtn.lastShiftState = nil
+        if selfBtn.UpdateVisualState then selfBtn:UpdateVisualState() end
+        HideComparisonTooltips()
+        if _G.GameTooltip and not _G.GameTooltip:IsForbidden() then
+            _G.GameTooltip:Hide()
+        end
+    end)
+    AttachShiftCompareWatcher(pill)
+
+    row.itemPills[idx] = pill
+    return pill
+end
+
+local function ConfigureRowExpansion(row, rowKey, questId, detailOpts, styleKey, onHoverFn)
+    local isExpanded = (rowKey ~= nil and addon.expandedRowKey == rowKey)
+    ApplyCardStyle(row, styleKey, isExpanded)
+
+    if row.detailDiv and row.detailDiv.Hide then row.detailDiv:Hide() end
+    row.detailText:Hide()
+    row.detailBtn1:Hide()
+    row.detailBtn2:Hide()
+    for _, p in ipairs(row.itemPills or {}) do p:Hide() end
+
+    local dungeonHint = detailOpts and detailOpts.dungeonName or nil
+
+    row:SetScript("OnEnter", function(selfRow)
+        if selfRow.SetBackdropColor then
+            selfRow:SetBackdropColor(0.11, 0.18, 0.26, 0.98)
+        end
+        if onHoverFn then onHoverFn(selfRow) end
+    end)
+
+    if not questId then
+        row:SetScript("OnClick", nil)
+        row:SetHeight(ROW_COLLAPSED_HEIGHT - 2)
+        return ROW_COLLAPSED_HEIGHT
+    end
+
+    row:SetScript("OnClick", function(_, mouseButton)
+        if mouseButton == "RightButton" then
+            addon.Adapter:OpenExternalQuestView(questId, dungeonHint)
+            return
+        end
+        if addon.expandedRowKey == rowKey then
+            addon.expandedRowKey = nil
+        else
+            addon.expandedRowKey = rowKey
+        end
+        addon:PopulateDrawer()
+    end)
+
+    if not isExpanded then
+        row:SetHeight(ROW_COLLAPSED_HEIGHT - 2)
+        return ROW_COLLAPSED_HEIGHT
+    end
+
+    -- Resolve physical reward items across this quest AND its downstream chain!
+    local itemRecords = {}
+    if addon.Adapter.BuildFullQuestChainTimeline then
+        local tl = addon.Adapter:BuildFullQuestChainTimeline(questId, dungeonHint)
+        if tl and type(tl.downstreamRewards) == "table" and #tl.downstreamRewards > 0 then
+            itemRecords = tl.downstreamRewards
+        end
+    end
+    if #itemRecords == 0 and addon.Adapter.GetRewardItemRecords then
+        itemRecords = addon.Adapter:GetRewardItemRecords(questId, dungeonHint)
+    end
+
+    local bodyStr, ctx = BuildInlineDetailLines(questId, detailOpts)
+    if bodyStr == "" then
+        bodyStr = "|cff99aabbNo extra quest details recorded.|r"
+    end
+    row.detailText:SetText(bodyStr)
+    row.detailText:Show()
+    if row.detailDiv and row.detailDiv.Show then row.detailDiv:Show() end
+
+    local measuredH = row.detailText.GetStringHeight and row.detailText:GetStringHeight() or nil
+    if not measuredH or measuredH <= 0 then
+        local plain = StripColorCodes(bodyStr)
+        local lineCount = 1
+        for line in plain:gmatch("[^\n]+") do
+            lineCount = lineCount + math_max(1, math_ceil(#line / 41)) - 1
+        end
+        local _, nlCount = plain:gsub("\n", "\n")
+        lineCount = lineCount + nlCount
+        measuredH = lineCount * 12
+    end
+
+    -- Render interactive physical item icon pills (hover for real WoW tooltip, Shift-compare, Ctrl-click 3D try-on!)
+    local maxPills = math_min(4, #itemRecords)
+    local pillsHeight = 0
+    local pillTopY = 45 + measuredH
+    for i = 1, maxPills do
+        local rec = itemRecords[i]
+        local pill = AcquireInlineItemPill(row, i)
+        pill.itemRecord = rec
+        pill:SetPoint("TOPLEFT", row, "TOPLEFT", 7, -(pillTopY + ((i - 1) * 23)))
+        if pill.icon and pill.icon.SetTexture then
+            pill.icon:SetTexture(rec.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+        end
+
+        local rgb = rec.rgb or { 0.2, 0.8, 0.3 }
+        pill.UpdateVisualState = function(b)
+            ApplyDarkBackdrop(b, 0.04, 0.08, 0.12, 0.96, rgb[1], rgb[2], rgb[3], 0.78)
+        end
+        pill:UpdateVisualState()
+
+        local suffix = ""
+        if rec.upgradePct and rec.upgradePct > 0 then
+            suffix = fmt(" |cff33ff99+%d%%|r", rec.upgradePct)
+        elseif rec.slotSummary then
+            suffix = fmt(" |cff8899aa(%s)|r", rec.slotSummary)
+        end
+        if rec.fromQuestId and rec.fromQuestId ~= questId and rec.fromStepIndex then
+            suffix = suffix .. fmt(" |cffffd166• Step %d|r", rec.fromStepIndex)
+        end
+        pill.label:SetText(fmt("%s[%s]|r%s", rec.colorCode or "|cffffffff", tostring(rec.name), suffix))
+        pill:SetScript("OnClick", function()
+            HandlePhysicalItemClick(rec, questId, (ctx and ctx.fdjDungeonName) or dungeonHint)
+        end)
+    end
+    if maxPills > 0 then
+        pillsHeight = (maxPills * 23) + 2
+    end
+
+    local extLabel = (ctx and ctx.externalLabel) or "Chain & Loot"
+    local hasBtnRow = false
+
+    if ctx and ctx.externalProvider then
+        local btnTitle = (extLabel == "Dungeon Journal") and "|cff66ddffOpen Dungeon Journal|r" or "|cff66ddffInspect Chain & Loot|r"
+        row.detailBtn1.label:SetText(btnTitle)
+        row.detailBtn1:SetWidth(140)
+        row.detailBtn1.tooltipText = "Open visual quest chain & physical item preview (" .. extLabel .. ")"
+        row.detailBtn1:SetScript("OnClick", function()
+            addon.Adapter:OpenExternalQuestView(questId, (ctx and ctx.fdjDungeonName) or dungeonHint)
+        end)
+        row.detailBtn1:Show()
+        hasBtnRow = true
+    end
+
+    if detailOpts and detailOpts.secondaryBtnText and type(detailOpts.secondaryBtnFn) == "function" then
+        local targetBtn = hasBtnRow and row.detailBtn2 or row.detailBtn1
+        targetBtn.label:SetText(detailOpts.secondaryBtnText)
+        targetBtn:SetWidth(112)
+        targetBtn.tooltipText = detailOpts.secondaryBtnTooltip
+        targetBtn:SetScript("OnClick", detailOpts.secondaryBtnFn)
+        targetBtn:Show()
+        hasBtnRow = true
+    end
+
+    local cardHeight = 46 + measuredH + pillsHeight + (hasBtnRow and 24 or 6)
+    row:SetHeight(cardHeight)
+    return cardHeight + 3
+end
+
 function addon:PopulateDrawer()
     local d = self.drawerFrame
     if not (d and d:IsShown()) then return end
@@ -667,8 +1253,8 @@ function addon:PopulateDrawer()
     self:AnchorDrawer()
 
     local tabMode = self.activeDrawerTab or "guide"
+    local rowW = DRAWER_WIDTH - 32
 
-    -- Highlight active header tab & Stock toggle
     local function styleTab(btn, active)
         btn.UpdateVisualState = function(b)
             if active then
@@ -684,14 +1270,42 @@ function addon:PopulateDrawer()
     styleTab(d.tabDungeons, tabMode == "dungeons")
     styleTab(d.stockBtn, self.previewStockMode)
 
-    for _, r in ipairs(d.rows) do
-        r:Hide()
-    end
+    for _, r in ipairs(d.rows) do r:Hide() end
+    for _, h in ipairs(d.headers) do h:Hide() end
     d.emptyText:Hide()
+
+    local rowCursor = 0
+    local hdrCursor = 0
+    local yOffset = 0
+
+    local function AddSectionHeader(labelText, toggleFn)
+        hdrCursor = hdrCursor + 1
+        local hdr = AcquireSectionHeader(d, hdrCursor)
+        hdr:SetPoint("TOPLEFT", d.content, "TOPLEFT", 0, -yOffset)
+        hdr.title:SetText(labelText)
+        if toggleFn then
+            hdr:EnableMouse(true)
+            hdr:SetScript("OnClick", toggleFn)
+            ApplyDarkBackdrop(hdr, 0.08, 0.14, 0.20, 0.90, 0.22, 0.46, 0.66, 0.60)
+        else
+            hdr:SetScript("OnClick", nil)
+            ApplyDarkBackdrop(hdr, 0.05, 0.10, 0.15, 0.72, 0.15, 0.32, 0.48, 0.38)
+        end
+        yOffset = yOffset + HEADER_ROW_HEIGHT
+    end
+
+    local function NextRowAtCurrentY()
+        rowCursor = rowCursor + 1
+        local row = AcquireDrawerRow(d, rowCursor)
+        row:SetPoint("TOPLEFT", d.content, "TOPLEFT", 0, -yOffset)
+        row.btn1:Hide()
+        row.btn2:Hide()
+        return row
+    end
 
     if tabMode == "guide" then
         d.prevDungBtn:Hide()
-        d.dungTitle:Hide()
+        d.dungPickerBtn:Hide()
         d.nextDungBtn:Hide()
         d.subText:Show()
         d.subActionBtn:Show()
@@ -703,7 +1317,7 @@ function addon:PopulateDrawer()
                 report.questLogCount or 0,
                 report.questLogMax or 20,
                 report.injectedCount or 0,
-                (report.importantSkipCount or 0) > 0 and fmt(" • |cffffaa33!%d|r", report.importantSkipCount) or ""
+                (report.importantSkipCount or 0) > 0 and fmt(" • |cffffaa33!%d call|r", report.importantSkipCount) or ""
             ))
         else
             d.subText:SetText("No active RXP guide loaded")
@@ -718,114 +1332,152 @@ function addon:PopulateDrawer()
         end
 
         local raw = (report and report.candidates) or {}
-        local activeExc = addon.ExcursionManager and addon.ExcursionManager:GetActiveExcursion()
-        local milestone = (not activeExc) and addon.ExcursionManager and addon.ExcursionManager.pendingMilestone or nil
-        -- Even if user dismissed the floating toast, keep available Class Chains accessible right inside the drawer!
-        if not activeExc and not milestone and addon.ExcursionManager and addon.ExcursionManager.availableClassChains then
-            local cc = addon.ExcursionManager.availableClassChains[1]
-            if cc then
-                local _, _, classLabel = addon.Adapter:GetPlayerClassInfo()
-                milestone = {
-                    rootQuestId = cc.questId,
-                    finalQuestId = cc.finalQuestId or cc.questId,
-                    name = cc.name,
-                    classLabel = classLabel or "Class",
-                    requiredLevel = cc.requiredLevel,
-                    chainCount = #(cc.chainQuestIds or { cc.questId }),
-                    totalXP = cc.totalXP,
-                    inGuideStep = cc.inGuideStep,
-                }
+        local excMgr = addon.ExcursionManager
+        local activeExc = excMgr and excMgr:GetActiveExcursion()
+        local excRoots = (excMgr and activeExc) and excMgr:GetExcursionRootIds(activeExc) or {}
+        local allClassChains = (excMgr and excMgr.availableClassChains) or {}
+
+        -- Filter available Class Chains not already inside `activeExc`
+        local pendingClassChains = {}
+        for _, cc in ipairs(allClassChains) do
+            if not (excMgr and excMgr:IsChainInActiveExcursion(cc.questId)) then
+                tinsert(pendingClassChains, cc)
             end
         end
 
-        if #raw == 0 and not activeExc and not milestone then
+        -- Bucket guide candidates into intuitive decision sections
+        local decisionList = {}
+        local wovenList = {}
+        local skippedList = {}
+        for _, c in ipairs(raw) do
+            -- Avoid duplicating a route-queued Class Chain if it's already shown in the Class section above
+            local isDuplicateQueuedClass = c.isClassChainQueue and not c.inject
+            if not isDuplicateQueuedClass then
+                if c.decision == "RECOMMENDED_SKIP" or c.decision == "PENDING_PROMPT" then
+                    tinsert(decisionList, c)
+                elseif c.inject or c.previewSuppressed or c.decision == "INJECT" or c.decision == "FORCED" then
+                    tinsert(wovenList, c)
+                else
+                    tinsert(skippedList, c)
+                end
+            end
+        end
+
+        if #excRoots == 0 and #pendingClassChains == 0 and #decisionList == 0 and #wovenList == 0 and #skippedList == 0 then
             d.emptyText:SetText("All quests and prerequisites in this guide are already satisfied or in your Quest Log.")
             d.emptyText:Show()
             d.content:SetHeight(60)
             return
         end
 
-        local rowCursor = 0
+        -- SECTION 1: Class Quests & Active Excursions (supports multiple simultaneous Class Chains!)
+        local totalClassItems = #excRoots + #pendingClassChains
+        if totalClassItems > 0 then
+            local _, _, classLabel = addon.Adapter:GetPlayerClassInfo()
+            AddSectionHeader(fmt("%s |cff66ffcc%s & EXCURSIONS (%d)|r", ICON_QUEST, (classLabel or "CLASS"):upper(), totalClassItems))
 
-        -- Priority Banner Row: Active Excursion OR Unlocked Class Power-Spike!
-        if activeExc then
-            rowCursor = rowCursor + 1
-            local row = AcquireDrawerRow(d, rowCursor)
-            row:SetPoint("TOPLEFT", d.content, "TOPLEFT", 0, 0)
-            local rq = addon.Adapter:GetQuestData(activeExc.rootQuestId)
-            local qTitle = (rq and rq.name) or ("Quest #" .. tostring(activeExc.rootQuestId))
-            row.title:SetText(fmt("|cff33ffcc↩ Excursion:|r |cffffe088%s|r", qTitle))
-            row.sub:SetText(fmt("%d step(s) active • Auto-returns to paused guide step", activeExc.stepCount or 1))
-            row.btn1.label:SetText("|cffff8888End ↩|r")
-            row.btn1:SetWidth(46)
-            row.btn1.tooltipText = "Cancel excursion and snap right back to your paused guide step"
-            row.btn1:SetScript("OnClick", function() addon.ExcursionManager:CancelExcursion() end)
-            row.btn1:Show()
-            row.btn2:Hide()
-            row.title:SetWidth(185)
-            row:SetScript("OnEnter", nil)
-        elseif milestone then
-            rowCursor = rowCursor + 1
-            local row = AcquireDrawerRow(d, rowCursor)
-            row:SetPoint("TOPLEFT", d.content, "TOPLEFT", 0, 0)
-            row.title:SetText(fmt("|cff66ffcc⚡ Lv%d %s:|r |cffffe088%s|r", milestone.requiredLevel or 1, milestone.classLabel or "Class", milestone.name))
-            row.sub:SetText(fmt("%d-part chain • %s • Pick your style:", milestone.chainCount or 1, FormatCompactXP(milestone.totalXP)))
+            -- 1A. Render each active/stacked Excursion chain
+            for idx, rid in ipairs(excRoots) do
+                local row = NextRowAtCurrentY()
+                local rq = addon.Adapter:GetQuestData(rid)
+                local qTitle = (rq and rq.name) or ("Quest #" .. tostring(rid))
+                local chainIds = excMgr:TraceDoableForwardChain(rid, activeExc and activeExc.returnLoc)
+                local prefix = (#excRoots > 1) and fmt("|cff33ffccActive (%d/%d):|r", idx, #excRoots) or "|cff33ffccExcursion:|r"
+                row.title:SetText(fmt("%s |cffffe088%s|r", prefix, qTitle))
+                row.sub:SetText(fmt("%d stage(s) left • Auto-returns to paused guide step", math_max(1, #chainIds)))
 
-            row.btn1.label:SetText("|cff33ffccGo ↩|r")
-            row.btn1:SetWidth(42)
-            row.btn1.tooltipText = "Go do this Class Chain right now, then auto-return to your exact guide spot!"
-            row.btn1:SetScript("OnClick", function()
-                addon.ExcursionManager:StartExcursion(milestone.rootQuestId)
-            end)
-            row.btn1:Show()
+                if #excRoots > 1 then
+                    row.btn1.label:SetText("|cffff8888End All|r")
+                    row.btn1:SetWidth(48)
+                    row.btn1.tooltipText = "Cancel all stacked excursions and return to your paused guide step"
+                    row.btn1:SetScript("OnClick", function() excMgr:CancelExcursion() end)
+                    row.btn1:Show()
 
-            row.btn2.label:SetText("Later")
-            row.btn2:SetWidth(38)
-            row.btn2.tooltipText = "Finish what you're doing now; weave it when passing town"
-            row.btn2:SetScript("OnClick", function()
-                addon.ExcursionManager:DeferMilestoneToRoute(milestone)
-            end)
-            row.btn2:Show()
-            row.title:SetWidth(148)
-            row:SetScript("OnEnter", nil)
+                    row.btn2.label:SetText("Drop")
+                    row.btn2:SetWidth(36)
+                    row.btn2.tooltipText = "Remove just this chain from the active excursion"
+                    row.btn2:SetScript("OnClick", function() excMgr:RemoveFromExcursion(rid) end)
+                    row.btn2:Show()
+                    row.title:SetWidth(rowW - 96)
+                else
+                    row.btn1.label:SetText("|cffff8888Return|r")
+                    row.btn1:SetWidth(46)
+                    row.btn1.tooltipText = "End excursion and snap right back to your paused guide step"
+                    row.btn1:SetScript("OnClick", function() excMgr:CancelExcursion() end)
+                    row.btn1:Show()
+                    row.title:SetWidth(rowW - 56)
+                end
+
+                local adv = ConfigureRowExpansion(row, "exc:" .. tostring(rid), rid, {
+                    chainQuestIds = (#chainIds > 0) and chainIds or { rid },
+                    whyText = "Active Excursion: GuideWeaver will guide you back to your exact paused step afterward.",
+                }, "class")
+                yOffset = yOffset + adv
+            end
+
+            -- 1B. Render ALL available / in-progress Class Quest chains (e.g. Cure Poison + Aquatic Form together!)
+            for _, cc in ipairs(pendingClassChains) do
+                local row = NextRowAtCurrentY()
+                local qid = cc.questId
+                local finId = cc.finalQuestId or qid
+                local isQueued = addon.IsClassQuestQueued and addon:IsClassQuestQueued(finId) or false
+                local ctx = addon.Adapter.GetQuestContextInfo and addon.Adapter:GetQuestContextInfo(qid, nil, nil) or nil
+                local locStr = cc.isOnQuest and "|cff33ff99In Log|r"
+                    or (isQueued and "|cffcc88ffWeaving|r"
+                    or (cc.inGuideStep and fmt("Guide #%d", cc.inGuideStep)
+                    or (ctx and ctx.shortLocation or "Available")))
+
+                row.title:SetText(fmt("|cff66ffccLv%d:|r |cffffe088%s|r", cc.requiredLevel or 1, tostring(cc.name)))
+                row.sub:SetText(fmt("%s • %d-part • |cff66ee99%s|r", locStr, #(cc.chainQuestIds or { qid }), FormatCompactXP(cc.totalXP)))
+
+                local goLabel = (#excRoots > 0) and "|cff33ffcc+Stack|r" or "|cff33ffccGo Now|r"
+                row.btn1.label:SetText(goLabel)
+                row.btn1:SetWidth(48)
+                row.btn1.tooltipText = (#excRoots > 0)
+                    and "Chain this Class Quest right onto your active Excursion before returning to your guide!"
+                    or "Do this Class Chain right now, then auto-return to your exact guide spot!"
+                row.btn1:SetScript("OnClick", function()
+                    excMgr:StartExcursion(qid)
+                end)
+                row.btn1:Show()
+
+                row.btn2.label:SetText(isQueued and "|cffcc88ffQueued|r" or "Weave")
+                row.btn2:SetWidth(44)
+                row.btn2.tooltipText = isQueued
+                    and "Queued to auto-weave when your route passes nearby (click to unqueue)"
+                    or "Weave this Class Chain into your route automatically when passing nearby"
+                row.btn2:SetScript("OnClick", function()
+                    excMgr:ToggleClassChainRouteWeave(cc)
+                end)
+                row.btn2:Show()
+                row.title:SetWidth(rowW - 102)
+
+                local adv = ConfigureRowExpansion(row, "cc:" .. tostring(qid), qid, {
+                    chainQuestIds = cc.chainQuestIds,
+                    totalXP = cc.totalXP,
+                    whyText = cc.isCrossContinent
+                        and "Starts on another continent (or Moonglade). Use Go Now / +Stack to detour & auto-return, or Weave for later."
+                        or "Click Go Now to knock it out now & return automatically, or Weave to pick it up along your route.",
+                }, "class")
+                yOffset = yOffset + adv
+            end
         end
 
-        local sorted = {}
-        for i, c in ipairs(raw) do sorted[i] = c end
-        table.sort(sorted, function(a, b)
-            local pa = DECISION_SORT_PRIORITY[a.decision] or 99
-            local pb = DECISION_SORT_PRIORITY[b.decision] or 99
-            if pa ~= pb then return pa < pb end
-            return (a.deadlineStep or 999) < (b.deadlineStep or 999)
-        end)
-
-        for _, cand in ipairs(sorted) do
-            rowCursor = rowCursor + 1
-            local row = AcquireDrawerRow(d, rowCursor)
-            row:SetPoint("TOPLEFT", d.content, "TOPLEFT", 0, -((rowCursor - 1) * ROW_HEIGHT))
-
-            local dot = cand.previewSuppressed and "|cff66ccff⏸|r" or (STATUS_SHORT[cand.decision] or "·")
+        local function RenderCandidateRow(cand, styleKey)
+            local row = NextRowAtCurrentY()
+            local dot = cand.previewSuppressed and "|cff66ccff||r" or (STATUS_SHORT[cand.decision] or "-")
             local badge = cand.isClassQuest and "|cff66ddff[Class]|r "
-                or (cand.isDungeonPrep and "|cffcc88ff[D]|r "
+                or (cand.isDungeon and "|cffcc88ff[Dung]|r "
                 or (cand.isLookahead and "|cff88ccff[Next]|r "
-                or (cand.isBreadcrumb and "|cffaaddee[BC]|r " or "")))
+                or (cand.isBreadcrumb and "|cffaaddee[Lead]|r " or "")))
+
             row.title:SetText(fmt("%s %s|cffffe088%s|r", dot, badge, tostring(cand.targetQuestName)))
-
-            local detourTxt = (cand.detourYards and cand.detourYards >= 20000)
-                and "Far"
-                or fmt("+%dyd", math_floor(cand.detourYards or 0))
-            local extraInfo = (cand.payoff and cand.payoff.summaryText) or cand.reason or ""
-            row.sub:SetText(fmt("|cff66ee99%s|r • %s • %s", FormatCompactXP(cand.totalXP), detourTxt, extraInfo))
-
-            row:SetScript("OnEnter", function(selfRow) ShowCandidateTooltip(selfRow, cand) end)
+            row.sub:SetText(BuildPlainCandidateSubtitle(cand))
 
             local override = addon:GetQuestOverride(cand.targetQuestId)
-            row.btn1:Hide()
-            row.btn2:Hide()
-
             if cand.decision == "PENDING_PROMPT" then
-                row.btn1.label:SetText("|cff33ff99✓|r")
-                row.btn1:SetWidth(26)
+                row.btn1.label:SetText("|cff33ff99OK|r")
+                row.btn1:SetWidth(28)
                 row.btn1.tooltipText = "Approve & weave chain"
                 row.btn1:SetScript("OnClick", function()
                     addon:ApprovePromptCandidate(report.guideKey, cand.targetQuestId)
@@ -834,7 +1486,6 @@ function addon:PopulateDrawer()
 
                 row.btn2.label:SetText("Skip")
                 row.btn2:SetWidth(36)
-                row.btn2.tooltipText = "Ignore this quest for this character"
                 row.btn2:SetScript("OnClick", function()
                     addon:SetQuestOverride(cand.targetQuestId, "ignore")
                 end)
@@ -856,13 +1507,13 @@ function addon:PopulateDrawer()
                 end)
                 row.btn1:Show()
             elseif cand.decision == "RECOMMENDED_SKIP" then
-                row.btn1.label:SetText("|cff33ffccGo ↩|r")
-                row.btn1:SetWidth(42)
-                row.btn1.tooltipText = "Excursion Now: detour immediately & auto-return to your paused guide step"
+                row.btn1.label:SetText("|cff33ffccGo Now|r")
+                row.btn1:SetWidth(48)
+                row.btn1.tooltipText = "Detour now & auto-return to your paused guide step"
                 row.btn1:SetScript("OnClick", function()
-                    if addon.ExcursionManager then
-                        local firstQ = (cand.chainQuestIds and cand.chainQuestIds[1]) or cand.targetQuestId
-                        addon.ExcursionManager:StartExcursion(firstQ)
+                    local firstQ = (cand.chainQuestIds and cand.chainQuestIds[1]) or cand.targetQuestId
+                    if excMgr then
+                        excMgr:StartExcursion(firstQ)
                     else
                         addon:SetQuestOverride(cand.targetQuestId, "force")
                     end
@@ -871,7 +1522,7 @@ function addon:PopulateDrawer()
 
                 row.btn2.label:SetText("Hide")
                 row.btn2:SetWidth(36)
-                row.btn2.tooltipText = "Dismiss alert"
+                row.btn2.tooltipText = "Dismiss alert for this character"
                 row.btn2:SetScript("OnClick", function()
                     addon:DismissAlert(cand.targetQuestId)
                 end)
@@ -879,22 +1530,76 @@ function addon:PopulateDrawer()
             else
                 row.btn1.label:SetText("Force")
                 row.btn1:SetWidth(42)
-                row.btn1.tooltipText = "Force weave this chain"
+                row.btn1.tooltipText = "Force weave this chain into current guide"
                 row.btn1:SetScript("OnClick", function()
                     addon:SetQuestOverride(cand.targetQuestId, "force")
                 end)
                 row.btn1:Show()
             end
 
-            row.title:SetWidth(row.btn2:IsShown() and 152 or 190)
+            row.title:SetWidth(row.btn2:IsShown() and (rowW - 96) or (rowW - 52))
+
+            local rewardLabels = {}
+            if cand.payoff and cand.payoff.notableRewards then
+                for _, r in ipairs(cand.payoff.notableRewards) do
+                    rewardLabels[#rewardLabels + 1] = r.tag
+                end
+            end
+            local firstQ = (cand.chainQuestIds and cand.chainQuestIds[1]) or cand.targetQuestId
+            local adv = ConfigureRowExpansion(row, "cand:" .. tostring(cand.targetQuestId), cand.targetQuestId, {
+                chainQuestIds = cand.chainQuestIds,
+                highlightTargetId = cand.targetQuestId,
+                followUpNames = cand.payoff and cand.payoff.followUpNames or nil,
+                totalXP = cand.totalXP,
+                fullChainXP = cand.fullChainXP,
+                rewardLabels = (#rewardLabels > 0) and rewardLabels or nil,
+                whyText = cand.reason,
+                secondaryBtnText = (not cand.inject and excMgr) and "|cff33ffccExcursion Now|r" or nil,
+                secondaryBtnTooltip = "Detour immediately to complete this chain and auto-return to your paused guide step",
+                secondaryBtnFn = (not cand.inject and excMgr) and function()
+                    excMgr:StartExcursion(firstQ)
+                end or nil,
+            }, styleKey, function(selfRow) ShowCandidateTooltip(selfRow, cand) end)
+            yOffset = yOffset + adv
         end
 
-        d.content:SetHeight(math_max(60, rowCursor * ROW_HEIGHT))
+        -- SECTION 2: Needs Your Call (`RECOMMENDED_SKIP` / `PENDING_PROMPT`)
+        if #decisionList > 0 then
+            AddSectionHeader(fmt("%s |cffffbb44NEEDS YOUR CALL (%d)|r", ICON_ALERT, #decisionList))
+            for _, c in ipairs(decisionList) do
+                RenderCandidateRow(c, "decision")
+            end
+        end
+
+        -- SECTION 3: Woven Into Route (`INJECT` / `FORCED`)
+        if #wovenList > 0 then
+            AddSectionHeader(fmt("%s |cff44ee99WOVEN INTO ROUTE (%d)|r", ICON_READY, #wovenList))
+            for _, c in ipairs(wovenList) do
+                RenderCandidateRow(c, "woven")
+            end
+        end
+
+        -- SECTION 4: Collapsible Other / Skipped (keeps noise tucked away until clicked!)
+        if #skippedList > 0 then
+            local arrow = self.showSkippedInDrawer and "v" or ">"
+            local hint = self.showSkippedInDrawer and "Click to collapse" or "Click to inspect"
+            AddSectionHeader(fmt("|cff99aabb%s OTHER / SKIPPED (%d)|r |cff667788- %s|r", arrow, #skippedList, hint), function()
+                self.showSkippedInDrawer = not self.showSkippedInDrawer
+                self:PopulateDrawer()
+            end)
+            if self.showSkippedInDrawer then
+                for _, c in ipairs(skippedList) do
+                    RenderCandidateRow(c, "muted")
+                end
+            end
+        end
+
+        d.content:SetHeight(math_max(60, yOffset + 4))
     elseif tabMode == "bridge" then
         -- [Bridge] Outleveled Chapter Wrap-Up & Bridge Tab
         d.subText:Hide()
         d.prevDungBtn:Show()
-        d.dungTitle:Show()
+        d.dungPickerBtn:Show()
         d.nextDungBtn:Show()
         d.subActionBtn:Show()
 
@@ -925,17 +1630,17 @@ function addon:PopulateDrawer()
         if addon.ChapterBridge then
             addon.ChapterBridge.selectedHopIndex = eval.hopIndex
         end
-        d.dungTitle:SetText(fmt("-> |cffffe088%s|r", tostring(eval.targetInfo.displayName)))
+        d.dungTitle:SetText(fmt("v -> |cffffe088%s|r", tostring(eval.targetInfo.displayName)))
 
         if activeBr then
-            d.subActionBtn.label:SetText("|cffff8888Cancel ↩|r")
+            d.subActionBtn.label:SetText("|cffff8888Cancel|r")
             d.subActionBtn.tooltipText = "Cancel Interim Bridge and restore original guide"
             d.subActionBtn:SetScript("OnClick", function()
                 addon.ChapterBridge:CancelBridge()
             end)
         else
             local totalPrep = #eval.abandonList + #eval.wrapUpQuests + #eval.missedFPs
-            d.subActionBtn.label:SetText(totalPrep == 0 and "|cff33ff99Jump ⏩|r" or "|cff33ffccBridge ⏩|r")
+            d.subActionBtn.label:SetText(totalPrep == 0 and "|cff33ff99Jump >>|r" or "|cff33ffccBridge >>|r")
             d.subActionBtn.tooltipText = totalPrep == 0
                 and "0 missing pre-reqs or filler: load target guide immediately!"
                 or "Replace remaining filler with a compact Bridge route (drop filler -> finish pre-reqs/FPs -> advance)"
@@ -944,21 +1649,15 @@ function addon:PopulateDrawer()
             end)
         end
 
-        local rowIdx = 0
-
         -- Overview Banner Row
-        rowIdx = rowIdx + 1
-        local sumRow = AcquireDrawerRow(d, rowIdx)
-        sumRow:SetPoint("TOPLEFT", d.content, "TOPLEFT", 0, 0)
+        local sumRow = NextRowAtCurrentY()
         local statusTag = eval.isOutleveled
             and fmt("|cffffcc44Outleveled (Lv%d > %s)|r", eval.playerLevel, tostring(eval.currentMax))
-            or fmt("|cff88ccffPreview (Lv%d)|r", eval.playerLevel)
-        sumRow.title:SetText(fmt("⏩ %s", statusTag))
+            or fmt("|cff88ccffChapter Preview (Lv%d)|r", eval.playerLevel)
+        sumRow.title:SetText(fmt(">> %s", statusTag))
         sumRow.sub:SetText(fmt("Skips %d filler steps • %d drop • %d finish",
             eval.skippedStepCount or 0, #eval.abandonList, #eval.wrapUpQuests + #eval.missedFPs))
-        sumRow.btn1:Hide()
-        sumRow.btn2:Hide()
-        sumRow.title:SetWidth(180)
+        sumRow.title:SetWidth(rowW - 64)
         if #eval.abandonList > 0 then
             sumRow.btn1.label:SetText("|cffff8866Drop All|r")
             sumRow.btn1:SetWidth(54)
@@ -968,62 +1667,62 @@ function addon:PopulateDrawer()
             end)
             sumRow.btn1:Show()
         end
-        sumRow:SetScript("OnEnter", nil)
+        yOffset = yOffset + ConfigureRowExpansion(sumRow, nil, nil, nil, "decision")
 
-        -- Must-Finish Flight Paths
-        for _, fp in ipairs(eval.missedFPs) do
-            rowIdx = rowIdx + 1
-            local row = AcquireDrawerRow(d, rowIdx)
-            row:SetPoint("TOPLEFT", d.content, "TOPLEFT", 0, -((rowIdx - 1) * ROW_HEIGHT))
-            row.title:SetText(fmt("|cff66ddff✈ %s|r", tostring(fp.label)))
-            row.sub:SetText("Grab Flight Path before leaving zone")
-            row.title:SetWidth(225)
-            row.btn1:Hide()
-            row.btn2:Hide()
-            row:SetScript("OnEnter", nil)
+        if #eval.missedFPs > 0 then
+            AddSectionHeader(fmt("|cff66ddff+ GRAB FLIGHT PATHS (%d)|r", #eval.missedFPs))
+            for _, fp in ipairs(eval.missedFPs) do
+                local row = NextRowAtCurrentY()
+                row.title:SetText(fmt("|cff66ddff[FP] %s|r", tostring(fp.label)))
+                row.sub:SetText("Grab Flight Path before leaving zone")
+                row.title:SetWidth(rowW - 14)
+                yOffset = yOffset + ConfigureRowExpansion(row, nil, nil, nil, "ready")
+            end
         end
 
-        -- Must-Finish Quests (Ready Turn-Ins & Next-Guide Pre-Reqs)
-        for _, wq in ipairs(eval.wrapUpQuests) do
-            rowIdx = rowIdx + 1
-            local row = AcquireDrawerRow(d, rowIdx)
-            row:SetPoint("TOPLEFT", d.content, "TOPLEFT", 0, -((rowIdx - 1) * ROW_HEIGHT))
-            local icon = (wq.kind == "READY_TURNIN") and "|cff33ff99✓|r" or "|cffffcc55⚡|r"
-            row.title:SetText(fmt("%s |cffffe088%s|r", icon, tostring(wq.name)))
-            row.sub:SetText(fmt("%s • %s", FormatCompactXP(wq.xp), tostring(wq.reason)))
-            row.title:SetWidth(225)
-            row.btn1:Hide()
-            row.btn2:Hide()
-            row:SetScript("OnEnter", nil)
+        if #eval.wrapUpQuests > 0 then
+            AddSectionHeader(fmt("%s |cffffcc55FINISH BEFORE ADVANCING (%d)|r", ICON_QUEST, #eval.wrapUpQuests))
+            for _, wq in ipairs(eval.wrapUpQuests) do
+                local row = NextRowAtCurrentY()
+                local icon = (wq.kind == "READY_TURNIN") and ICON_READY or ICON_QUEST
+                row.title:SetText(fmt("%s |cffffe088%s|r", icon, tostring(wq.name)))
+                row.sub:SetText(fmt("|cff66ee99%s|r • %s", FormatCompactXP(wq.xp), tostring(wq.reason)))
+                row.title:SetWidth(rowW - 14)
+                yOffset = yOffset + ConfigureRowExpansion(row, "brw:" .. tostring(wq.questId), wq.questId, {
+                    totalXP = wq.xp,
+                    whyText = wq.reason,
+                }, "woven")
+            end
         end
 
-        -- Safe-to-Abandon Quests in Quest Log
-        for _, ab in ipairs(eval.abandonList) do
-            rowIdx = rowIdx + 1
-            local row = AcquireDrawerRow(d, rowIdx)
-            row:SetPoint("TOPLEFT", d.content, "TOPLEFT", 0, -((rowIdx - 1) * ROW_HEIGHT))
-            row.title:SetText(fmt("|cffff7766× %s|r", tostring(ab.name)))
-            row.sub:SetText(tostring(ab.reason))
-            row.title:SetWidth(185)
-            row.btn1.label:SetText("Drop")
-            row.btn1:SetWidth(40)
-            row.btn1.tooltipText = "Abandon this outleveled quest now"
-            row.btn1:SetScript("OnClick", function()
-                if addon.Adapter:AbandonQuestById(ab.questId) then
-                    addon:RequestGuideReload()
-                end
-            end)
-            row.btn1:Show()
-            row.btn2:Hide()
-            row:SetScript("OnEnter", nil)
+        if #eval.abandonList > 0 then
+            AddSectionHeader(fmt("|cffff8877x SAFE TO DROP (%d)|r", #eval.abandonList))
+            for _, ab in ipairs(eval.abandonList) do
+                local row = NextRowAtCurrentY()
+                row.title:SetText(fmt("|cffff7766x %s|r", tostring(ab.name)))
+                row.sub:SetText(tostring(ab.reason))
+                row.title:SetWidth(rowW - 52)
+                row.btn1.label:SetText("Drop")
+                row.btn1:SetWidth(40)
+                row.btn1.tooltipText = "Abandon this outleveled quest now"
+                row.btn1:SetScript("OnClick", function()
+                    if addon.Adapter:AbandonQuestById(ab.questId) then
+                        addon:RequestGuideReload()
+                    end
+                end)
+                row.btn1:Show()
+                yOffset = yOffset + ConfigureRowExpansion(row, "bra:" .. tostring(ab.questId), ab.questId, {
+                    whyText = ab.reason,
+                }, "muted")
+            end
         end
 
-        d.content:SetHeight(math_max(60, rowIdx * ROW_HEIGHT))
+        d.content:SetHeight(math_max(60, yOffset + 4))
     else
-        -- [Dungeons] Pre-Quest Ready Check Tab
+        -- [Dungeons] Pre-Quest Ready Check & Forever Dungeon Journal Deep-Link Tab
         d.subText:Hide()
         d.prevDungBtn:Show()
-        d.dungTitle:Show()
+        d.dungPickerBtn:Show()
         d.nextDungBtn:Show()
         d.subActionBtn:Show()
 
@@ -1041,7 +1740,7 @@ function addon:PopulateDrawer()
             self.selectedDungeonIdx = addon.DungeonPrep:GetRecommendedDungeonIndex()
         end
         local dInfo = dungeons[self.selectedDungeonIdx]
-        d.dungTitle:SetText(fmt("%s |cffaaaaaa(%d-%d)|r", dInfo.name, dInfo.minLevel, dInfo.maxLevel))
+        d.dungTitle:SetText(fmt("v %s |cffaaaaaa(%d-%d)|r", dInfo.name, dInfo.minLevel, dInfo.maxLevel))
 
         local eval = addon.DungeonPrep:EvaluateDungeon(dInfo.id)
         local entries = (eval and eval.entries) or {}
@@ -1063,34 +1762,38 @@ function addon:PopulateDrawer()
             d.subActionBtn:SetScript("OnClick", function() end)
         end
 
-        for idx, entry in ipairs(entries) do
-            local row = AcquireDrawerRow(d, idx)
-            row:SetPoint("TOPLEFT", d.content, "TOPLEFT", 0, -((idx - 1) * ROW_HEIGHT))
-            row:SetScript("OnEnter", function(selfRow) ShowDungeonEntryTooltip(selfRow, entry) end)
-
-            row.btn1:Hide()
-            row.btn2:Hide()
-
-            if entry.status == "DONE" then
-                row.title:SetText(fmt("|cff55aa66✓ %s|r", entry.name))
-                row.sub:SetText("Completed")
-                row.title:SetWidth(225)
-            elseif entry.status == "IN_LOG" then
-                row.title:SetText(fmt("|cff33ff99● %s|r", entry.name))
-                row.sub:SetText("In Quest Log: ready for dungeon")
-                row.title:SetWidth(225)
-            elseif entry.status == "READY" then
-                row.title:SetText(fmt("|cff88ddff○ %s|r", entry.name))
-                row.sub:SetText(fmt("No pre-reqs needed • %s", FormatCompactXP(entry.chainXP)))
-                row.title:SetWidth(225)
+        -- Group Dungeon entries cleanly so players immediately see what needs outdoor prep vs direct pickup!
+        local needsList, activeOrReadyList, doneList = {}, {}, {}
+        for _, e in ipairs(entries) do
+            if e.status == "NEEDS_CHAIN" then
+                tinsert(needsList, e)
+            elseif e.status == "DONE" then
+                tinsert(doneList, e)
             else
-                local dot = entry.isForced and "|cff00ccff★|r" or (entry.isQueued and "|cffcc88ff◉|r" or "|cffffaa33•|r")
-                row.title:SetText(fmt("%s |cffffe088%s|r", dot, entry.name))
+                tinsert(activeOrReadyList, e)
+            end
+        end
+
+        local function RenderDungeonRow(entry)
+            local row = NextRowAtCurrentY()
+            local lootHint = ""
+            if entry.rewardLabels and #entry.rewardLabels > 0 then
+                lootHint = fmt(" • %d loot", #entry.rewardLabels)
+            end
+
+            local styleKey = "ready"
+            if entry.status == "NEEDS_CHAIN" then
+                styleKey = entry.isQueued and "woven" or "decision"
+                local dot = entry.isForced and "|cff00ccff*|r" or (entry.isQueued and "|cffcc88ff+|r" or "|cffffaa33!|r")
+                row.title:SetText(fmt("%s |cffffe088%s|r |cff8899aa(Lv%d)|r", dot, entry.name, entry.questLevel or 1))
+                local startWhere = entry.prereqStartZone and (" in " .. entry.prereqStartZone) or ""
                 row.sub:SetText(fmt(
-                    "Needs %d pre-req%s • %s",
+                    "Needs %d pre-req%s%s • |cff66ee99%s|r%s",
                     #entry.prereqIds,
                     #entry.prereqIds == 1 and "" or "s",
-                    FormatCompactXP(entry.chainXP)
+                    startWhere,
+                    FormatCompactXP(entry.chainXP),
+                    lootHint
                 ))
 
                 row.btn1.label:SetText(entry.isQueued and "|cffcc88ffQueued|r" or "Queue")
@@ -1107,16 +1810,79 @@ function addon:PopulateDrawer()
                 row.btn2:SetWidth(38)
                 row.btn2.tooltipText = entry.isForced
                     and "Clear Force override"
-                    or "Force weave into current guide immediately"
+                    or "Force weave pre-chain into current guide now"
                 row.btn2:SetScript("OnClick", function()
                     addon:SetQuestOverride(entry.questId, entry.isForced and nil or "force")
                 end)
                 row.btn2:Show()
-                row.title:SetWidth(145)
+                row.title:SetWidth(rowW - 94)
+            else
+                if entry.status == "DONE" then
+                    styleKey = "muted"
+                    row.title:SetText(fmt("%s |cff55aa66%s|r |cff667788(Lv%d)|r", ICON_READY, entry.name, entry.questLevel or 1))
+                    row.sub:SetText("Completed on this character")
+                elseif entry.status == "IN_LOG" then
+                    styleKey = "woven"
+                    row.title:SetText(fmt("|cff33ff99[Log] %s|r |cff8899aa(Lv%d)|r", entry.name, entry.questLevel or 1))
+                    row.sub:SetText(fmt("In Quest Log • |cff66ee99%s|r%s", FormatCompactXP(entry.chainXP), lootHint))
+                else
+                    styleKey = "ready"
+                    local whereStr = entry.shortLocation and ("Start: " .. entry.shortLocation) or "No pre-reqs needed"
+                    row.title:SetText(fmt("%s |cff88ddff%s|r |cff8899aa(Lv%d)|r", ICON_QUEST, entry.name, entry.questLevel or 1))
+                    row.sub:SetText(fmt("%s • |cff66ee99%s|r%s", whereStr, FormatCompactXP(entry.chainXP), lootHint))
+                end
+
+                if entry.externalLabel then
+                    local shortBtn = (entry.externalLabel == "Dungeon Journal") and "|cff66ddffJournal|r" or "|cff88ccffDetails|r"
+                    row.btn1.label:SetText(shortBtn)
+                    row.btn1:SetWidth(48)
+                    row.btn1.tooltipText = "Open this quest directly in " .. entry.externalLabel
+                    row.btn1:SetScript("OnClick", function()
+                        addon.Adapter:OpenExternalQuestView(entry.questId, dInfo.name)
+                    end)
+                    row.btn1:Show()
+                    row.title:SetWidth(rowW - 56)
+                else
+                    row.title:SetWidth(rowW - 12)
+                end
             end
+
+            local fullChain = {}
+            for _, pid in ipairs(entry.prereqIds or {}) do tinsert(fullChain, pid) end
+            tinsert(fullChain, entry.questId)
+
+            local firstPrereq = entry.prereqIds and entry.prereqIds[1] or nil
+            local adv = ConfigureRowExpansion(row, "dung:" .. tostring(entry.questId), entry.questId, {
+                dungeonName = dInfo.name,
+                chainQuestIds = fullChain,
+                highlightTargetId = entry.questId,
+                totalXP = entry.chainXP,
+                rewardLabels = entry.rewardLabels,
+                secondaryBtnText = (entry.status == "NEEDS_CHAIN" and firstPrereq and addon.ExcursionManager) and "|cff33ffccDo Pre-Chain|r" or nil,
+                secondaryBtnTooltip = "Start an immediate Excursion to knock out the outdoor pre-chain now & return to your guide",
+                secondaryBtnFn = (entry.status == "NEEDS_CHAIN" and firstPrereq and addon.ExcursionManager) and function()
+                    addon.ExcursionManager:StartExcursion(firstPrereq)
+                end or nil,
+            }, styleKey, function(selfRow) ShowDungeonEntryTooltip(selfRow, entry) end)
+            yOffset = yOffset + adv
         end
 
-        d.content:SetHeight(math_max(60, #entries * ROW_HEIGHT))
+        if #needsList > 0 then
+            AddSectionHeader(fmt("%s |cffffbb44OUTDOOR PRE-CHAINS NEEDED (%d)|r", ICON_ALERT, #needsList))
+            for _, e in ipairs(needsList) do RenderDungeonRow(e) end
+        end
+
+        if #activeOrReadyList > 0 then
+            AddSectionHeader(fmt("%s |cff66ddffREADY / IN QUEST LOG (%d)|r", ICON_QUEST, #activeOrReadyList))
+            for _, e in ipairs(activeOrReadyList) do RenderDungeonRow(e) end
+        end
+
+        if #doneList > 0 then
+            AddSectionHeader(fmt("%s |cff66aa77COMPLETED (%d)|r", ICON_READY, #doneList))
+            for _, e in ipairs(doneList) do RenderDungeonRow(e) end
+        end
+
+        d.content:SetHeight(math_max(60, yOffset + 4))
     end
 end
 
@@ -1148,17 +1914,17 @@ function addon:EnsureMilestonePopup()
     sub:SetWordWrap(false)
     p.sub = sub
 
-    local closeBtn = CreateMiniPillButton(p, 18, 16, "×")
+    local closeBtn = CreateMiniPillButton(p, 18, 16, "x")
     closeBtn:SetPoint("TOPRIGHT", p, "TOPRIGHT", -4, -4)
     closeBtn.tooltipText = "Dismiss for now (still available in the side tab)"
     p.closeBtn = closeBtn
 
-    local laterBtn = CreateMiniPillButton(p, 52, 17, "Later")
+    local laterBtn = CreateMiniPillButton(p, 52, 17, "Weave")
     laterBtn:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", -5, 5)
-    laterBtn.tooltipText = "Finish what you're doing now; weave it when passing town"
+    laterBtn.tooltipText = "Finish what you're doing now; weave it when passing nearby"
     p.laterBtn = laterBtn
 
-    local goBtn = CreateMiniPillButton(p, 68, 17, "|cff33ffccGo Now ↩|r")
+    local goBtn = CreateMiniPillButton(p, 68, 17, "|cff33ffccGo Now|r")
     goBtn:SetPoint("RIGHT", laterBtn, "LEFT", -3, 0)
     goBtn.tooltipText = "Do your Class / Power-Spike chain now, then auto-return to this exact guide step!"
     p.goBtn = goBtn
@@ -1188,10 +1954,10 @@ function addon:RefreshMilestonePopup(anchor, profile)
 
     if milestone then
         ApplyDarkBackdrop(p, 0.05, 0.09, 0.12, 0.96, 0.25, 0.82, 0.72, 0.92)
-        p.title:SetText(fmt("|cff66ffcc⚡ Lv%d %s:|r |cffffe088%s|r", milestone.requiredLevel or 1, milestone.classLabel or "Class", milestone.name))
+        p.title:SetText(fmt("%s |cff66ffccLv%d %s:|r |cffffe088%s|r", ICON_QUEST, milestone.requiredLevel or 1, milestone.classLabel or "Class", milestone.name))
         p.sub:SetText(fmt("%d-step • %s", milestone.chainCount or 1, FormatCompactXP(milestone.totalXP)))
-        p.goBtn.label:SetText("|cff33ffccGo Now ↩|r")
-        p.laterBtn.label:SetText("Later")
+        p.goBtn.label:SetText("|cff33ffccGo Now|r")
+        p.laterBtn.label:SetText("Weave")
 
         p.goBtn:SetScript("OnClick", function()
             p:Hide()
@@ -1207,10 +1973,10 @@ function addon:RefreshMilestonePopup(anchor, profile)
         end)
     elseif bridgePrompt then
         ApplyDarkBackdrop(p, 0.06, 0.09, 0.11, 0.96, 0.88, 0.72, 0.25, 0.92)
-        p.title:SetText(fmt("|cffffcc44⏩ Lv%d > %s:|r Bridge to |cffffe088%s|r?",
+        p.title:SetText(fmt("|cffffcc44>> Lv%d > %s:|r Bridge to |cffffe088%s|r?",
             bridgePrompt.playerLevel or 1, tostring(bridgePrompt.currentMax or ""), tostring(bridgePrompt.targetDisplay)))
         p.sub:SetText(fmt("Drop %d • Finish %d", bridgePrompt.abandonCount or 0, bridgePrompt.wrapUpCount or 0))
-        p.goBtn.label:SetText("|cff33ff99Bridge ⏩|r")
+        p.goBtn.label:SetText("|cff33ff99Bridge >>|r")
         p.laterBtn.label:SetText("Review")
 
         p.goBtn:SetScript("OnClick", function()
@@ -1244,7 +2010,6 @@ function addon:RefreshUI()
     local profile = self.db and self.db.profile or self.DEFAULTS.profile
     local anchor = ResolveRxpAnchorFrame()
 
-    -- Hook RXP anchor OnShow/OnHide once so our corner tab tracks RXP visibility automatically
     if anchor and not anchor.rxpbqHooked and type(anchor.HookScript) == "function" then
         anchor.rxpbqHooked = true
         pcall(anchor.HookScript, anchor, "OnShow", function()
@@ -1253,6 +2018,7 @@ function addon:RefreshUI()
         pcall(anchor.HookScript, anchor, "OnHide", function()
             if addon.badgeFrame then addon.badgeFrame:Hide() end
             if addon.milestonePopup then addon.milestonePopup:Hide() end
+            if addon.dungeonPickerMenu then addon.dungeonPickerMenu:Hide() end
             if addon.drawerFrame then addon.drawerFrame:Hide() end
         end)
     end
@@ -1265,11 +2031,13 @@ function addon:RefreshUI()
         local pend = report and (report.pendingCount or 0) or 0
         local impSkip = report and (report.importantSkipCount or 0) or 0
         local qDung = self.DungeonPrep and self.DungeonPrep:GetTotalQueuedCount() or 0
+        local qClass = self.GetQueuedClassQuestCount and self:GetQueuedClassQuestCount() or 0
         local activeExc = self.ExcursionManager and self.ExcursionManager:GetActiveExcursion()
         local activeBr = self.ChapterBridge and self.ChapterBridge:GetActiveBridge()
         local milestone = (profile.milestonePopupMode ~= "off") and self.ExcursionManager and self.ExcursionManager.pendingMilestone or nil
+        local availClassCount = self.ExcursionManager and self.ExcursionManager.availableClassChains and #self.ExcursionManager.availableClassChains or 0
         local bridgePrompt = (profile.outlevelPopupMode ~= "off") and self.ChapterBridge and self.ChapterBridge.pendingPrompt or nil
-        local hasActivity = (activeBr ~= nil or activeExc ~= nil or milestone ~= nil or bridgePrompt ~= nil or inj > 0 or held > 0 or pend > 0 or impSkip > 0 or qDung > 0 or self.previewStockMode)
+        local hasActivity = (activeBr ~= nil or activeExc ~= nil or milestone ~= nil or availClassCount > 0 or bridgePrompt ~= nil or inj > 0 or held > 0 or pend > 0 or impSkip > 0 or qDung > 0 or qClass > 0 or self.previewStockMode)
 
         if profile.enabled
             and profile.showRXPBadge
@@ -1281,23 +2049,25 @@ function addon:RefreshUI()
             AnchorBadgeToCorner(self.badgeFrame, anchor, profile.badgeCorner)
 
             if activeBr then
-                self.badgeFrame.label:SetText("|cff33ff99⏩Brg|r")
+                self.badgeFrame.label:SetText("|cff33ff99>>Brg|r")
                 self.badgeFrame.idleAlpha = 0.96
                 ApplyDarkBackdrop(self.badgeFrame, 0.05, 0.13, 0.10, 0.94, 0.30, 0.92, 0.55, 0.92)
             elseif activeExc then
-                self.badgeFrame.label:SetText("|cff33ffcc↩ Exc|r")
+                local roots = self.ExcursionManager:GetExcursionRootIds(activeExc)
+                self.badgeFrame.label:SetText(#roots > 1 and fmt("|cff33ffccExc x%d|r", #roots) or "|cff33ffccExc|r")
                 self.badgeFrame.idleAlpha = 0.96
                 ApplyDarkBackdrop(self.badgeFrame, 0.05, 0.13, 0.14, 0.94, 0.25, 0.90, 0.75, 0.92)
             elseif self.previewStockMode then
                 self.badgeFrame.label:SetText("|cff88ddffStock|r")
                 self.badgeFrame.idleAlpha = 0.92
                 ApplyDarkBackdrop(self.badgeFrame, 0.06, 0.13, 0.20, 0.92, 0.35, 0.75, 0.95, 0.9)
-            elseif milestone then
-                self.badgeFrame.label:SetText(inj > 0 and fmt("|cff66ffcc⚡|r|cff55ddff+%d|r", inj) or "|cff66ffcc⚡Class|r")
+            elseif milestone or availClassCount > 0 then
+                local cBadge = availClassCount > 1 and fmt("|cff66ffccC:%d|r ", availClassCount) or "|cff66ffccC|r "
+                self.badgeFrame.label:SetText(inj > 0 and fmt("%s|cff55ddff+%d|r", cBadge, inj) or (availClassCount > 1 and fmt("|cff66ffccClass x%d|r", availClassCount) or "|cff66ffccClass|r"))
                 self.badgeFrame.idleAlpha = 0.95
                 ApplyDarkBackdrop(self.badgeFrame, 0.05, 0.11, 0.13, 0.93, 0.30, 0.88, 0.78, 0.90)
             elseif bridgePrompt then
-                self.badgeFrame.label:SetText(inj > 0 and fmt("|cffffcc44⏩|r|cff55ddff+%d|r", inj) or "|cffffcc44⏩Next|r")
+                self.badgeFrame.label:SetText(inj > 0 and fmt("|cffffcc44>>|r|cff55ddff+%d|r", inj) or "|cffffcc44>>Next|r")
                 self.badgeFrame.idleAlpha = 0.95
                 ApplyDarkBackdrop(self.badgeFrame, 0.08, 0.09, 0.08, 0.93, 0.90, 0.72, 0.25, 0.90)
             elseif pend > 0 then
@@ -1321,7 +2091,6 @@ function addon:RefreshUI()
                 self.badgeFrame.idleAlpha = 0.82
                 ApplyDarkBackdrop(self.badgeFrame, 0.06, 0.07, 0.12, 0.88, 0.55, 0.38, 0.85, 0.75)
             else
-                -- Ultra-subtle idle tab (`[🔗]`)
                 self.badgeFrame.label:SetText(LINK_ICON)
                 self.badgeFrame.idleAlpha = 0.50
                 ApplyDarkBackdrop(self.badgeFrame, 0.05, 0.07, 0.10, 0.75, 0.18, 0.38, 0.52, 0.55)
@@ -1360,6 +2129,7 @@ function addon:ToggleInspector(forceShow, targetTab)
     end
 
     if d:IsShown() and not forceShow then
+        if self.dungeonPickerMenu then self.dungeonPickerMenu:Hide() end
         d:Hide()
         self:RefreshUI()
         return
@@ -1370,4 +2140,483 @@ function addon:ToggleInspector(forceShow, targetTab)
     end
     d:Show()
     self:PopulateDrawer()
+end
+
+--------------------------------------------------------------------------------
+-- Native Dungeon-Journal-Style Visual Chain & Loot Window (`RXPBestQuestChainLootFrame`)
+-- For non-dungeon quests (or players without ForeverDungeonJournal):
+--   • Left Pane: Interactive clickable quest chain timeline (1..N) with ✓/●/▶/○ & loot icons
+--   • Right Pane: Quest Start / Goal / Turn-In + physical 30x30 WoW Item Cards
+--     (live GameTooltip stats on hover, Shift-hover equipped comparison, Ctrl-Click 3D Try-On)
+--   • 1-Click [Show on Map] & [Excursion Now ↩]
+--------------------------------------------------------------------------------
+local CL_WIDTH = 492
+local CL_HEIGHT = 336
+local CL_LEFT_W = 182
+local CL_RIGHT_W = CL_WIDTH - CL_LEFT_W - 22
+
+function addon:EnsureChainLootWindow()
+    if self.chainLootFrame or not _G.CreateFrame then
+        return self.chainLootFrame
+    end
+
+    local template = _G.BackdropTemplateMixin and "BackdropTemplate" or nil
+    local f = _G.CreateFrame("Frame", "RXPBestQuestChainLootFrame", _G.UIParent, template)
+    f:SetSize(CL_WIDTH, CL_HEIGHT)
+    f:SetFrameStrata("DIALOG")
+    f:SetFrameLevel(95)
+    f:EnableMouse(true)
+    f:SetClampedToScreen(true)
+    if f.SetMovable then
+        f:SetMovable(true)
+        if f.RegisterForDrag then f:RegisterForDrag("LeftButton") end
+        f:SetScript("OnDragStart", f.StartMoving)
+        f:SetScript("OnDragStop", f.StopMovingOrSizing)
+    end
+    ApplyDarkBackdrop(f, 0.04, 0.07, 0.11, 0.98, 0.24, 0.62, 0.88, 0.95)
+
+    if type(_G.UISpecialFrames) == "table" then
+        tinsert(_G.UISpecialFrames, "RXPBestQuestChainLootFrame")
+    end
+
+    -- Top Header Bar
+    local hdrTitle = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    hdrTitle:SetPoint("TOPLEFT", f, "TOPLEFT", 10, -8)
+    hdrTitle:SetWidth(275)
+    hdrTitle:SetJustifyH("LEFT")
+    hdrTitle:SetWordWrap(false)
+    f.hdrTitle = hdrTitle
+
+    local closeBtn = CreateMiniPillButton(f, 22, 18, "x")
+    closeBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -6, -6)
+    closeBtn.tooltipText = "Close (Esc)"
+    closeBtn:SetScript("OnClick", function() f:Hide() end)
+
+    local mapBtn = CreateMiniPillButton(f, 84, 18, "|cff66ddffShow on Map|r")
+    mapBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
+    mapBtn.tooltipText = "Spotlight the quest starter NPC/object on your World Map"
+    f.mapBtn = mapBtn
+
+    local excBtn = CreateMiniPillButton(f, 88, 18, "|cff33ffccExcursion|r")
+    excBtn:SetPoint("RIGHT", mapBtn, "LEFT", -4, 0)
+    excBtn.tooltipText = "Detour immediately to run this chain & auto-return to your paused guide step"
+    f.excBtn = excBtn
+
+    local topDiv = f:CreateTexture(nil, "ARTWORK")
+    topDiv:SetColorTexture(0.22, 0.52, 0.76, 0.45)
+    topDiv:SetHeight(1)
+    topDiv:SetPoint("TOPLEFT", f, "TOPLEFT", 6, -30)
+    topDiv:SetPoint("TOPRIGHT", f, "TOPRIGHT", -6, -30)
+
+    -- Left Pane: Chain Timeline Box
+    local leftPane = _G.CreateFrame("Frame", nil, f, template)
+    leftPane:SetPoint("TOPLEFT", f, "TOPLEFT", 6, -35)
+    leftPane:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 6, 6)
+    leftPane:SetWidth(CL_LEFT_W)
+    ApplyDarkBackdrop(leftPane, 0.03, 0.05, 0.08, 0.92, 0.14, 0.32, 0.48, 0.55)
+    f.leftPane = leftPane
+
+    local leftHdr = leftPane:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    leftHdr:SetPoint("TOPLEFT", leftPane, "TOPLEFT", 7, -6)
+    leftHdr:SetWidth(CL_LEFT_W - 14)
+    leftHdr:SetJustifyH("LEFT")
+    f.leftHdr = leftHdr
+
+    local leftScroll = _G.CreateFrame("ScrollFrame", "RXPBestQuestChainTimelineScroll", leftPane, "UIPanelScrollFrameTemplate")
+    leftScroll:SetPoint("TOPLEFT", leftPane, "TOPLEFT", 4, -23)
+    leftScroll:SetPoint("BOTTOMRIGHT", leftPane, "BOTTOMRIGHT", -24, 4)
+
+    local leftContent = _G.CreateFrame("Frame", nil, leftScroll)
+    leftContent:SetSize(CL_LEFT_W - 30, 100)
+    leftScroll:SetScrollChild(leftContent)
+    f.leftContent = leftContent
+    f.stepRows = {}
+
+    -- Right Pane: Selected Step Details + Physical Loot Cards
+    local rightPane = _G.CreateFrame("Frame", nil, f, template)
+    rightPane:SetPoint("TOPLEFT", leftPane, "TOPRIGHT", 6, 0)
+    rightPane:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -6, 6)
+    ApplyDarkBackdrop(rightPane, 0.05, 0.08, 0.12, 0.92, 0.16, 0.36, 0.54, 0.55)
+    f.rightPane = rightPane
+
+    local rightScroll = _G.CreateFrame("ScrollFrame", "RXPBestQuestChainDetailScroll", rightPane, "UIPanelScrollFrameTemplate")
+    rightScroll:SetPoint("TOPLEFT", rightPane, "TOPLEFT", 6, -6)
+    rightScroll:SetPoint("BOTTOMRIGHT", rightPane, "BOTTOMRIGHT", -24, 6)
+
+    local rightContent = _G.CreateFrame("Frame", nil, rightScroll)
+    rightContent:SetSize(CL_RIGHT_W - 26, 100)
+    rightScroll:SetScrollChild(rightContent)
+    f.rightContent = rightContent
+
+    local qTitle = rightContent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    qTitle:SetPoint("TOPLEFT", rightContent, "TOPLEFT", 2, -2)
+    qTitle:SetWidth(CL_RIGHT_W - 30)
+    qTitle:SetJustifyH("LEFT")
+    qTitle:SetWordWrap(true)
+    f.qTitle = qTitle
+
+    local qMeta = rightContent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    qMeta:SetPoint("TOPLEFT", rightContent, "TOPLEFT", 2, -22)
+    qMeta:SetWidth(CL_RIGHT_W - 30)
+    qMeta:SetJustifyH("LEFT")
+    f.qMeta = qMeta
+
+    local qBody = rightContent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    qBody:SetPoint("TOPLEFT", rightContent, "TOPLEFT", 2, -40)
+    qBody:SetWidth(CL_RIGHT_W - 30)
+    qBody:SetJustifyH("LEFT")
+    qBody:SetWordWrap(true)
+    f.qBody = qBody
+
+    local lootHdr = rightContent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    lootHdr:SetWidth(CL_RIGHT_W - 30)
+    lootHdr:SetJustifyH("LEFT")
+    f.lootHdr = lootHdr
+
+    f.lootCards = {}
+
+    f:Hide()
+    self.chainLootFrame = f
+    return f
+end
+
+local function AcquireChainStepButton(frame, idx)
+    local btn = frame.stepRows[idx]
+    if btn then
+        btn:Show()
+        return btn
+    end
+
+    local w = CL_LEFT_W - 30
+    local template = _G.BackdropTemplateMixin and "BackdropTemplate" or nil
+    btn = _G.CreateFrame("Button", nil, frame.leftContent, template)
+    btn:SetSize(w, 28)
+
+    local title = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    title:SetPoint("TOPLEFT", btn, "TOPLEFT", 5, -3)
+    title:SetWidth(w - 10)
+    title:SetJustifyH("LEFT")
+    title:SetWordWrap(false)
+    btn.title = title
+
+    local sub = btn:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    sub:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 5, 3)
+    sub:SetWidth(w - 10)
+    sub:SetJustifyH("LEFT")
+    sub:SetWordWrap(false)
+    btn.sub = sub
+
+    btn:SetScript("OnEnter", function(selfBtn)
+        if selfBtn.SetBackdropColor then
+            selfBtn:SetBackdropColor(0.14, 0.24, 0.34, 1.0)
+        end
+    end)
+    btn:SetScript("OnLeave", function(selfBtn)
+        if selfBtn.UpdateVisualState then selfBtn:UpdateVisualState() end
+    end)
+
+    frame.stepRows[idx] = btn
+    return btn
+end
+
+local function AcquireVisualLootCard(frame, idx)
+    local card = frame.lootCards[idx]
+    if card then
+        card:Show()
+        return card
+    end
+
+    local w = CL_RIGHT_W - 30
+    local template = _G.BackdropTemplateMixin and "BackdropTemplate" or nil
+    card = _G.CreateFrame("Button", nil, frame.rightContent, template)
+    card:SetSize(w, 38)
+    card:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+
+    local iconBox = _G.CreateFrame("Frame", nil, card, template)
+    iconBox:SetSize(32, 32)
+    iconBox:SetPoint("LEFT", card, "LEFT", 3, 0)
+    card.iconBox = iconBox
+
+    local icon = iconBox:CreateTexture(nil, "ARTWORK")
+    if icon.SetSize then icon:SetSize(28, 28) end
+    icon:SetPoint("CENTER", iconBox, "CENTER", 0, 0)
+    if icon.SetTexCoord then icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
+    card.icon = icon
+
+    local nameFs = card:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    nameFs:SetPoint("TOPLEFT", card, "TOPLEFT", 40, -5)
+    nameFs:SetWidth(w - 46)
+    nameFs:SetJustifyH("LEFT")
+    nameFs:SetWordWrap(false)
+    card.nameFs = nameFs
+
+    local metaFs = card:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    metaFs:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 40, 5)
+    metaFs:SetWidth(w - 46)
+    metaFs:SetJustifyH("LEFT")
+    metaFs:SetWordWrap(false)
+    card.metaFs = metaFs
+
+    card:SetScript("OnEnter", function(selfBtn)
+        selfBtn.lastShiftState = nil
+        if selfBtn.SetBackdropColor then
+            selfBtn:SetBackdropColor(0.11, 0.19, 0.28, 1.0)
+        end
+        ShowPhysicalItemTooltip(selfBtn, selfBtn.itemRecord)
+    end)
+    card:SetScript("OnLeave", function(selfBtn)
+        selfBtn.lastShiftState = nil
+        if selfBtn.UpdateVisualState then selfBtn:UpdateVisualState() end
+        HideComparisonTooltips()
+        if _G.GameTooltip and not _G.GameTooltip:IsForbidden() then
+            _G.GameTooltip:Hide()
+        end
+    end)
+    AttachShiftCompareWatcher(card)
+
+    frame.lootCards[idx] = card
+    return card
+end
+
+function addon:OpenChainLootWindow(questId, dungeonNameHint)
+    questId = tonumber(questId)
+    if not (questId and questId > 0) then return false end
+
+    local f = self:EnsureChainLootWindow()
+    if not f then return false end
+
+    self.chainLootFocusQuestId = questId
+    self.chainLootSelectedQuestId = questId
+    self.chainLootDungeonHint = dungeonNameHint
+
+    -- Position cleanly beside drawer (if open) or center-right of screen without overlapping RXP
+    if not f:IsShown() then
+        f:ClearAllPoints()
+        local d = self.drawerFrame
+        if d and d:IsShown() then
+            if ShouldDockLeftOf(d, CL_WIDTH + 8) then
+                f:SetPoint("TOPRIGHT", d, "TOPLEFT", -4, 0)
+            else
+                f:SetPoint("TOPLEFT", d, "TOPRIGHT", 4, 0)
+            end
+        else
+            f:SetPoint("CENTER", _G.UIParent, "CENTER", 60, 20)
+        end
+    end
+
+    f:Show()
+    self:RefreshChainLootWindow()
+    return true
+end
+
+function addon:RefreshChainLootWindow()
+    local f = self.chainLootFrame
+    if not (f and f:IsShown() and self.chainLootFocusQuestId) then return end
+
+    local timeline = self.Adapter:BuildFullQuestChainTimeline(self.chainLootFocusQuestId, self.chainLootDungeonHint)
+    if not timeline or #timeline.steps == 0 then
+        f:Hide()
+        return
+    end
+
+    local selectedQid = self.chainLootSelectedQuestId or timeline.focusQuestId
+    local selectedStep = timeline.steps[timeline.focusStepIndex] or timeline.steps[1]
+    for _, st in ipairs(timeline.steps) do
+        if st.questId == selectedQid then
+            selectedStep = st
+            break
+        end
+    end
+    self.chainLootSelectedQuestId = selectedStep.questId
+
+    -- Top Header
+    f.hdrTitle:SetText(fmt("%s |cffffe088%s|r", LINK_ICON, tostring(selectedStep.name)))
+    f.leftHdr:SetText(fmt("|cff88ccffCHAIN (%d STEP%s)|r • |cff66ee99%s|r",
+        timeline.totalSteps, timeline.totalSteps == 1 and "" or "S", FormatCompactXP(timeline.totalRemainingXP)))
+
+    f.mapBtn:SetScript("OnClick", function()
+        addon.Adapter:ShowQuestStarterOnMap(selectedStep.questId)
+    end)
+
+    if self.ExcursionManager and not self.Adapter:IsQuestTurnedIn(selectedStep.questId) then
+        f.excBtn:Show()
+        f.excBtn:SetScript("OnClick", function()
+            local firstUnfinished = selectedStep.questId
+            for _, st in ipairs(timeline.steps) do
+                if st.state ~= "DONE" then
+                    firstUnfinished = st.questId
+                    break
+                end
+            end
+            addon.ExcursionManager:StartExcursion(firstUnfinished)
+        end)
+    else
+        f.excBtn:Hide()
+    end
+
+    -- Left Pane: Chain Steps
+    for _, r in ipairs(f.stepRows) do r:Hide() end
+    for idx, st in ipairs(timeline.steps) do
+        local row = AcquireChainStepButton(f, idx)
+        row:SetPoint("TOPLEFT", f.leftContent, "TOPLEFT", 0, -((idx - 1) * 30))
+
+        local isSelected = (st.questId == selectedStep.questId)
+        local stateIcon = (st.state == "DONE") and ICON_READY
+            or ((st.state == "IN_LOG") and "|cff33ff99+|r"
+            or ((st.questId == timeline.focusQuestId) and "|cffffcc44>|r" or "|cff7799bb-|r"))
+
+        local lootBadge = ""
+        if #st.rewards > 0 then
+            local bestQual = 2
+            for _, rw in ipairs(st.rewards) do
+                if (rw.quality or 2) > bestQual then bestQual = rw.quality end
+            end
+            local lCol = (bestQual >= 4) and "|cffa335ee" or ((bestQual == 3) and "|cff3399ff" or "|cff33ee66")
+            lootBadge = fmt(" %s[%d loot]|r", lCol, #st.rewards)
+        end
+
+        row.title:SetText(fmt("%s |cffffe088%d.|r %s", stateIcon, idx, tostring(st.name)))
+        row.sub:SetText(fmt("Lv%d • %s%s", st.questLevel or 1, FormatCompactXP(st.xp), lootBadge))
+
+        row.UpdateVisualState = function(b)
+            if isSelected then
+                ApplyDarkBackdrop(b, 0.14, 0.26, 0.38, 1.0, 0.35, 0.78, 1.0, 0.95)
+            elseif st.state == "DONE" then
+                ApplyDarkBackdrop(b, 0.05, 0.09, 0.09, 0.75, 0.15, 0.32, 0.24, 0.45)
+            else
+                ApplyDarkBackdrop(b, 0.07, 0.11, 0.16, 0.88, 0.16, 0.32, 0.48, 0.55)
+            end
+        end
+        row:UpdateVisualState()
+
+        local targetStepId = st.questId
+        row:SetScript("OnClick", function()
+            self.chainLootSelectedQuestId = targetStepId
+            self:RefreshChainLootWindow()
+        end)
+    end
+    f.leftContent:SetHeight(math_max(60, #timeline.steps * 30))
+
+    -- Right Pane: Selected Quest Brief
+    local ctx = selectedStep.context or {}
+    local stateText = (selectedStep.state == "DONE") and "|cff55cc77Completed|r"
+        or ((selectedStep.state == "IN_LOG") and "|cff33ff99In Quest Log|r"
+        or ((selectedStep.isDungeon and "|cffcc88ffDungeon Quest|r") or "|cff88ccffAvailable|r"))
+
+    f.qTitle:SetText(fmt("|cffffd100%s|r |cff8899aa(#%d)|r", tostring(selectedStep.name), selectedStep.questId))
+    f.qMeta:SetText(fmt("Step %d of %d • Level %d (Req %d) • |cff66ee99%s|r • %s",
+        selectedStep.index, timeline.totalSteps, selectedStep.questLevel or 1, selectedStep.requiredLevel or 1,
+        FormatCompactXP(selectedStep.xp), stateText))
+
+    local bodyLines = {}
+    if ctx.pickupText then
+        tinsert(bodyLines, fmt("|cff77bbffStart:|r |cffeef4fa%s|r", ctx.pickupText))
+    end
+    if ctx.objectiveText then
+        tinsert(bodyLines, fmt("|cff77bbffGoal:|r |cffd8e2ec%s|r", ctx.objectiveText))
+    end
+    if ctx.turninText then
+        tinsert(bodyLines, fmt("|cff77bbffTurn-In:|r |cffd8e2ec%s|r", ctx.turninText))
+    end
+    if ctx.noteText then
+        tinsert(bodyLines, fmt("|cffffcc66Tip:|r |cffc8d2dc%s|r", ctx.noteText))
+    end
+    local bodyText = (#bodyLines > 0) and table.concat(bodyLines, "\n") or "|cff8899aaNo objective text recorded.|r"
+    f.qBody:SetText(bodyText)
+
+    local bodyH = f.qBody.GetStringHeight and f.qBody:GetStringHeight() or nil
+    if not bodyH or bodyH <= 0 then
+        local plain = StripColorCodes(bodyText)
+        local lines = 1
+        for line in plain:gmatch("[^\n]+") do
+            lines = lines + math_max(1, math_ceil(#line / 42)) - 1
+        end
+        local _, nls = plain:gsub("\n", "\n")
+        bodyH = (lines + nls) * 13
+    end
+
+    -- Physical Loot Cards: Show this step's rewards, OR if this early step has 0 items, preview the Chain Finale rewards ahead!
+    local cardsToShow = selectedStep.rewards or {}
+    local showingDownstream = false
+    if #cardsToShow == 0 then
+        local ahead = {}
+        for _, st in ipairs(timeline.steps) do
+            if st.index > selectedStep.index and #st.rewards > 0 then
+                for _, rw in ipairs(st.rewards) do
+                    local copy = {}
+                    for k, v in pairs(rw) do copy[k] = v end
+                    copy.fromStepIndex = st.index
+                    copy.fromQuestId = st.questId
+                    copy.fromQuestName = st.name
+                    tinsert(ahead, copy)
+                end
+            end
+        end
+        if #ahead > 0 then
+            cardsToShow = ahead
+            showingDownstream = true
+        end
+    end
+
+    local lootTopY = 46 + bodyH
+    f.lootHdr:ClearAllPoints()
+    f.lootHdr:SetPoint("TOPLEFT", f.rightContent, "TOPLEFT", 2, -lootTopY)
+
+    for _, c in ipairs(f.lootCards) do c:Hide() end
+
+    if #cardsToShow == 0 then
+        f.lootHdr:SetText("|cff778899REWARDS: XP & Chain Progression (No gear items on this chain)|r")
+        f.rightContent:SetHeight(math_max(100, lootTopY + 28))
+        return
+    end
+
+    if showingDownstream then
+        f.lootHdr:SetText(fmt("|cffffcc55CHAIN PAYOFF REWARDS AHEAD (%d ITEM%s)|r", #cardsToShow, #cardsToShow == 1 and "" or "S"))
+    else
+        local modeTxt = ctx.rewardChoice and "CHOOSE ONE" or "REWARD ITEMS"
+        f.lootHdr:SetText(fmt("|cff66ee99%s (%d)|r |cff7799aa— Hover stats • Shift compare • Ctrl-Click try on|r", modeTxt, #cardsToShow))
+    end
+
+    local cardsStartY = lootTopY + 18
+    for idx, rec in ipairs(cardsToShow) do
+        local card = AcquireVisualLootCard(f, idx)
+        card.itemRecord = rec
+        card:SetPoint("TOPLEFT", f.rightContent, "TOPLEFT", 2, -(cardsStartY + ((idx - 1) * 41)))
+
+        if card.icon and card.icon.SetTexture then
+            card.icon:SetTexture(rec.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+        end
+        local rgb = rec.rgb or { 0.12, 0.94, 0.08 }
+        ApplyDarkBackdrop(card.iconBox, 0.02, 0.03, 0.05, 1.0, rgb[1], rgb[2], rgb[3], 0.95)
+
+        card.UpdateVisualState = function(b)
+            ApplyDarkBackdrop(b, 0.06, 0.10, 0.15, 0.95, rgb[1] * 0.7, rgb[2] * 0.7, rgb[3] * 0.7, 0.75)
+        end
+        card:UpdateVisualState()
+
+        local upgBadge = (rec.upgradePct and rec.upgradePct > 0) and fmt("  |cff33ff99+%d%% Upgrade|r", rec.upgradePct) or ""
+        card.nameFs:SetText(fmt("%s%s|r%s", rec.colorCode or "|cffffffff", tostring(rec.name), upgBadge))
+
+        local metaParts = {}
+        if rec.slotSummary then metaParts[#metaParts + 1] = rec.slotSummary end
+        if rec.itemLevel and rec.itemLevel > 0 then metaParts[#metaParts + 1] = "iLvl " .. tostring(rec.itemLevel) end
+        if showingDownstream and rec.fromStepIndex then
+            metaParts[#metaParts + 1] = fmt("|cffffd166Step %d: %s|r", rec.fromStepIndex, tostring(rec.fromQuestName or ""))
+        end
+        card.metaFs:SetText(#metaParts > 0 and table.concat(metaParts, " • ") or "Quest Reward")
+
+        card:SetScript("OnClick", function()
+            if rec.fromQuestId and rec.fromQuestId ~= selectedStep.questId
+                and not (_G.IsControlKeyDown and _G.IsControlKeyDown())
+                and not (_G.IsShiftKeyDown and _G.IsShiftKeyDown())
+            then
+                self.chainLootSelectedQuestId = rec.fromQuestId
+                self:RefreshChainLootWindow()
+                return
+            end
+            HandlePhysicalItemClick(rec, selectedStep.questId, self.chainLootDungeonHint)
+        end)
+    end
+
+    f.rightContent:SetHeight(math_max(120, cardsStartY + (#cardsToShow * 41) + 8))
 end

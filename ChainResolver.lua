@@ -412,6 +412,33 @@ function ChainResolver:AnalyzeGuide(guide, startStep, stepCoords)
         return (a.firstStep or 1) < (b.firstStep or 1)
     end)
 
+    -- Append any user-queued Class Quest chains (`char.queuedClassQuests`) so full chains (including final turn-in) weave along route
+    local queuedClass = addon.charDb and addon.charDb.char and addon.charDb.char.queuedClassQuests
+    if type(queuedClass) == "table" then
+        for rawCqId, enabled in pairs(queuedClass) do
+            local cqid = tonumber(rawCqId)
+            if enabled and cqid and not currentSchedule[cqid] and not lookaheadEntries[cqid] then
+                if Adapter:IsQuestTurnedIn(cqid) then
+                    queuedClass[cqid] = nil
+                else
+                    local cqData = Adapter:GetQuestData(cqid)
+                    if cqData then
+                        allScheduledIds[cqid] = true
+                        tinsert(orderedTargets, {
+                            questId = cqid,
+                            isLookahead = true,
+                            isClassChainQueue = true,
+                            isClassQuest = true,
+                            chapterOffset = 50,
+                            firstStep = #guide.steps,
+                            guideName = "Class Quest",
+                        })
+                    end
+                end
+            end
+        end
+    end
+
     -- Append any user-queued Dungeon Prep quests (`char.queuedDungeonQuests`) as route-aware lookahead targets
     local queuedDungeon = addon.charDb and addon.charDb.char and addon.charDb.char.queuedDungeonQuests
     if type(queuedDungeon) == "table" then
@@ -473,13 +500,22 @@ function ChainResolver:AnalyzeGuide(guide, startStep, stepCoords)
                     local prereqFailed = false
                     -- 1. Resolve missing prerequisites if player is not already on `qid`
                     if not Adapter:IsOnQuest(qid) then
+                        local effectiveDepth = (entry.isDungeonPrep or entry.isClassChainQueue)
+                            and math.max(16, tonumber(profile.maxChainDepth) or 5)
+                            or (tonumber(profile.maxChainDepth) or 5)
                         local prereqs, err = self:ResolvePrereqList(
                             qid,
                             deadlineStep,
                             entry.isLookahead and {} or currentSchedule,
                             refPoint,
-                            profile.maxChainDepth or 5
+                            effectiveDepth
                         )
+                        if prereqs and #prereqs == 0 and entry.isDungeonPrep and addon.DungeonPrep and addon.DungeonPrep.GetExplicitMissingPrereqs then
+                            local explicit = addon.DungeonPrep:GetExplicitMissingPrereqs(qid)
+                            if explicit and #explicit > 0 then
+                                prereqs = explicit
+                            end
+                        end
                         if not prereqs then
                             prereqFailed = true
                             addon:Debug("Skipping %d (%s): prereq unfulfillable (%s)", qid, qData.name, tostring(err))
@@ -510,10 +546,14 @@ function ChainResolver:AnalyzeGuide(guide, startStep, stepCoords)
                         end
                     end
 
-                    -- 2. Check if `qid` itself is missing its `.accept` or `.complete` in the guide!
+                    -- 2. Check if `qid` itself is missing its `.accept` or `.complete` (or full turn-in for queued Class Chains) in the guide!
                     if not prereqFailed then
                         local needSelfStages = false
-                        if not entry.isLookahead then
+                        local includeSelfTurnin = false
+                        if entry.isClassChainQueue then
+                            needSelfStages = true
+                            includeSelfTurnin = true
+                        elseif not entry.isLookahead then
                             if not Adapter:IsOnQuest(qid) and not entry.firstAccept then
                                 needSelfStages = true
                             elseif Adapter:IsOnQuest(qid) and not Adapter:IsQuestComplete(qid) and entry.firstTurnin and not entry.firstComplete then
@@ -528,9 +568,9 @@ function ChainResolver:AnalyzeGuide(guide, startStep, stepCoords)
                             local selfTasks = self:BuildQuestStageTasks(
                                 qid,
                                 refPoint,
-                                entry.isLookahead and {} or currentSchedule,
+                                (entry.isLookahead and not entry.isClassChainQueue) and {} or currentSchedule,
                                 selfDeadline,
-                                false -- Guide itself handles the turnin!
+                                includeSelfTurnin -- Queued Class Chains complete & turn in; in-guide targets let guide turn in
                             )
                             if selfTasks and #selfTasks > 0 then
                                 tinsert(chainQuestIds, qid)
@@ -579,6 +619,8 @@ function ChainResolver:AnalyzeGuide(guide, startStep, stepCoords)
                             isBreadcrumb = false,
                             isLookahead = entry.isLookahead or false,
                             isDungeonPrep = entry.isDungeonPrep or false,
+                            isClassChainQueue = entry.isClassChainQueue or false,
+                            isClassQuest = entry.isClassQuest or Adapter:IsPlayerClassQuest(qid) or false,
                             chapterOffset = entry.chapterOffset or 0,
                             lookaheadGuideName = entry.isLookahead and entry.guideName or nil,
                             isDungeon = isDungeon,

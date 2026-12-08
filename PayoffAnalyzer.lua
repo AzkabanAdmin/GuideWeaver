@@ -163,9 +163,14 @@ function PayoffAnalyzer:EnsureReverseIndex()
             self.indexReady = true
             self:ResetCache()
             addon:Debug("PayoffAnalyzer reverse index ready (%d quests, %d items).", qLen, iLen)
-            -- Refresh active guide once if it had skipped candidates that may now surface payoffs
+            -- Refresh active guide & any open inspector once reverse item/chain index completes
             if addon.lastReport and ((addon.lastReport.skippedCount or 0) > 0 or (addon.lastReport.importantSkipCount or 0) > 0) then
                 addon:RequestGuideReload()
+            elseif addon.RefreshUI then
+                addon:SafeCall("RefreshUI", addon.RefreshUI, addon)
+            end
+            if addon.chainLootFrame and addon.chainLootFrame:IsShown() and addon.RefreshChainLootWindow then
+                addon:SafeCall("RefreshChainLootWindow", addon.RefreshChainLootWindow, addon)
             end
         end
     end)

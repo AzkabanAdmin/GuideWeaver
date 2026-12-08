@@ -446,10 +446,16 @@ function addon:InstallInjectorHook()
             end
             local exc = self.ExcursionManager and self.ExcursionManager:GetActiveExcursion()
             if exc then
+                if self.ExcursionManager.IsChainInActiveExcursion and self.ExcursionManager:IsChainInActiveExcursion(questId) then
+                    return true
+                end
                 if exc.rootQuestId == questId then return true end
                 for _, cid in ipairs(exc.chainIds or {}) do
                     if cid == questId then return true end
                 end
+            end
+            if self.IsClassQuestQueued and self:IsClassQuestQueued(questId) then
+                return true
             end
             if self:IsDungeonQuestQueued(questId) then
                 return true
@@ -491,6 +497,28 @@ function addon:InstallInjectorHook()
             self.lastLevelUpLevel = tonumber(newLevel) or (self.Adapter and self.Adapter:GetPlayerLevel())
             self.Adapter:InvalidateCache()
             self:RequestGuideReload()
+        end)
+        self:RegisterEvent("GET_ITEM_INFO_RECEIVED", function()
+            local hasOpenInspector = (self.drawerFrame and self.drawerFrame:IsShown())
+                or (self.chainLootFrame and self.chainLootFrame:IsShown())
+            if not hasOpenInspector or self.itemInfoRefreshScheduled then
+                return
+            end
+            self.itemInfoRefreshScheduled = true
+            local function doRefresh()
+                self.itemInfoRefreshScheduled = false
+                if self.drawerFrame and self.drawerFrame:IsShown() and self.PopulateDrawer then
+                    self:SafeCall("PopulateDrawer", self.PopulateDrawer, self)
+                end
+                if self.chainLootFrame and self.chainLootFrame:IsShown() and self.RefreshChainLootWindow then
+                    self:SafeCall("RefreshChainLootWindow", self.RefreshChainLootWindow, self)
+                end
+            end
+            if _G.C_Timer and _G.C_Timer.After then
+                _G.C_Timer.After(0.15, doRefresh)
+            else
+                doRefresh()
+            end
         end)
     end
 

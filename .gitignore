@@ -8,7 +8,10 @@ Thumbs.db
 .release/
 dist/
 *.zip
+Media/wow screenshots
 
 # Local scratch
 *.bak
 *.tmp
+
+branding/screenshots/

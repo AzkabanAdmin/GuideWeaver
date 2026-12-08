@@ -607,7 +607,7 @@ function ChapterBridge:BuildBridgeGuideSteps(processedGuide, startStep, stepCoor
     processedGuide.next = nextSpec
 
     local finStep = {
-        title = ICON .. " |cff33ff99⏩ Advance to Next Guide|r",
+        title = ICON .. " |cff33ff99>> Advance to Next Guide|r",
         elements = {},
         stepId = 0x4D000FFF,
         rxpbq = { questId = 0, stage = "bridge_next" },

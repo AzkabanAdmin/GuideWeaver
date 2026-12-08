@@ -207,42 +207,42 @@ function ExcursionManager:ScanAvailableClassChains(refPoint, currentSchedule, st
             local onQuest = Adapter:IsOnQuest(qid)
             local eligible = onQuest or (Adapter:IsQuestIntrinsicallyEligible(qid) and AreImmediatePrereqsSatisfied(qid))
             if eligible then
-                -- Only suppress if the active guide is ALREADY picking up / doing this quest within the next 3 steps!
                 local sched = currentSchedule and currentSchedule[qid]
                 local imminentInGuide = sched and (
                     (sched.firstAccept and sched.firstAccept <= (startStep + 3))
                     or (onQuest and sched.firstComplete and sched.firstComplete <= (startStep + 3))
                     or (onQuest and sched.firstTurnin and sched.firstTurnin <= (startStep + 3))
-                )
-                if not imminentInGuide then
-                    local starter = Adapter:ResolveStarterInfo(qid, refPoint)
-                    local finisher = Adapter:ResolveFinisherInfo(qid, refPoint)
-                    if starter or finisher or onQuest then
-                        local primaryLoc = starter or finisher
-                        -- Guard: While on an isolated starting-island instance (e.g. Skyborne's Zephras Isle `uiMapId = 2521`),
-                        -- mainland quests in another `instance` (like `Child of Nature` in Dalaran/Stormwind) cannot be
-                        -- reached until you finish the island storyline and take the Zeppelin!
-                        local unreachableFromIsland = (not onQuest)
-                            and refPoint and primaryLoc
-                            and refPoint.uiMapId == 2521
-                            and refPoint.instance ~= nil and primaryLoc.instance ~= nil
-                            and refPoint.instance ~= primaryLoc.instance
+                ) or false
 
-                        if not unreachableFromIsland then
-                            local dist = (primaryLoc and refPoint) and Adapter:TravelDistance(primaryLoc, refPoint) or 500
-                            local q = Adapter:GetQuestData(qid)
-                            tinsert(rawRoots, {
-                                questId = qid,
-                                name = q.name,
-                                requiredLevel = q.requiredLevel or 1,
-                                questLevel = q.questLevel or 1,
-                                exclusiveTo = q.exclusiveTo,
-                                dist = dist,
-                                isCrossContinent = (dist >= 20000),
-                                inGuideStep = sched and (sched.firstAccept or sched.firstStep) or nil,
-                                starter = primaryLoc,
-                            })
-                        end
+                local starter = Adapter:ResolveStarterInfo(qid, refPoint)
+                local finisher = Adapter:ResolveFinisherInfo(qid, refPoint)
+                if starter or finisher or onQuest then
+                    local primaryLoc = starter or finisher
+                    -- Guard: While on an isolated starting-island instance (e.g. Skyborne's Zephras Isle `uiMapId = 2521`),
+                    -- mainland quests in another `instance` (like `Child of Nature` in Dalaran/Stormwind) cannot be
+                    -- reached until you finish the island storyline and take the Zeppelin!
+                    local unreachableFromIsland = (not onQuest)
+                        and refPoint and primaryLoc
+                        and refPoint.uiMapId == 2521
+                        and refPoint.instance ~= nil and primaryLoc.instance ~= nil
+                        and refPoint.instance ~= primaryLoc.instance
+
+                    if not unreachableFromIsland then
+                        local dist = (primaryLoc and refPoint) and Adapter:TravelDistance(primaryLoc, refPoint) or 500
+                        local q = Adapter:GetQuestData(qid)
+                        tinsert(rawRoots, {
+                            questId = qid,
+                            name = q.name,
+                            requiredLevel = q.requiredLevel or 1,
+                            questLevel = q.questLevel or 1,
+                            exclusiveTo = q.exclusiveTo,
+                            dist = dist,
+                            isCrossContinent = (dist >= 20000),
+                            isOnQuest = onQuest,
+                            imminentInGuide = imminentInGuide,
+                            inGuideStep = sched and (sched.firstAccept or sched.firstStep) or nil,
+                            starter = primaryLoc,
+                        })
                     end
                 end
             end
@@ -267,12 +267,17 @@ function ExcursionManager:ScanAvailableClassChains(refPoint, currentSchedule, st
             local fullIds = self:TraceDoableForwardChain(r.questId, refPoint)
             if #fullIds > 0 then
                 local totalXP = 0
+                local anyOnQuest = r.isOnQuest or false
                 for _, cid in ipairs(fullIds) do
                     totalXP = totalXP + (Adapter:GetQuestXP(cid) or 0)
+                    if not anyOnQuest and Adapter:IsOnQuest(cid) then
+                        anyOnQuest = true
+                    end
                 end
                 r.chainQuestIds = fullIds
                 r.finalQuestId = fullIds[#fullIds]
                 r.totalXP = totalXP
+                r.isOnQuest = anyOnQuest
                 tinsert(results, r)
                 -- Mark downstream quests in `excluded` so only the root appears once
                 for _, cid in ipairs(fullIds) do
@@ -308,8 +313,11 @@ function ExcursionManager:CheckForMilestonePrompt(guide, startStep, stepCoords, 
     for _, cc in ipairs(classChains) do
         local qid = cc.questId
         local finId = cc.finalQuestId or qid
-        local alreadyQueued = addon:IsDungeonQuestQueued(finId) or (addon:GetQuestOverride(finId) ~= nil)
-        if not dismissed[qid] and not alreadyQueued then
+        local alreadyQueued = (addon.IsClassQuestQueued and addon:IsClassQuestQueued(finId))
+            or addon:IsDungeonQuestQueued(finId)
+            or (addon:GetQuestOverride(finId) ~= nil)
+            or self:IsChainInActiveExcursion(qid)
+        if not cc.imminentInGuide and not dismissed[qid] and not alreadyQueued then
             -- Show immediately on level-up unlock OR if player is within 4 levels of a major class milestone (e.g. Lvl 10-14, 20-24, 30-34)
             local playerLevel = leveledUpTo or addon.Adapter:GetPlayerLevel()
             local isFreshUnlock = (leveledUpTo and cc.requiredLevel == leveledUpTo)
@@ -353,32 +361,119 @@ function ExcursionManager:DismissMilestone(questId)
     end
 end
 
--- Option B ("Finish What I'm Doing First"): keeps later in-guide step if present, or queues into hub-weaving!
+function ExcursionManager:GetExcursionRootIds(exc)
+    exc = exc or self:GetActiveExcursion()
+    if not exc then return {} end
+    local roots = {}
+    local seen = {}
+    if type(exc.rootQuestIds) == "table" then
+        for _, id in ipairs(exc.rootQuestIds) do
+            local nid = tonumber(id)
+            if nid and nid > 0 and not seen[nid] then
+                seen[nid] = true
+                tinsert(roots, nid)
+            end
+        end
+    end
+    local legacyId = tonumber(exc.rootQuestId)
+    if legacyId and legacyId > 0 and not seen[legacyId] then
+        tinsert(roots, 1, legacyId)
+    end
+    return roots
+end
+
+function ExcursionManager:IsChainInActiveExcursion(questId)
+    questId = tonumber(questId)
+    if not questId then return false end
+    local exc = self:GetActiveExcursion()
+    if not exc then return false end
+    for _, rid in ipairs(self:GetExcursionRootIds(exc)) do
+        if rid == questId then return true end
+    end
+    for _, cid in ipairs(exc.chainIds or {}) do
+        if cid == questId then return true end
+    end
+    return false
+end
+
+-- Option B ("Finish What I'm Doing First" / "Weave into Route"): queues full class chain into hub-weaving!
 function ExcursionManager:DeferMilestoneToRoute(milestoneOrQuestId)
-    local rootId = type(milestoneOrQuestId) == "table" and milestoneOrQuestId.rootQuestId or tonumber(milestoneOrQuestId)
+    local rootId = type(milestoneOrQuestId) == "table" and (milestoneOrQuestId.rootQuestId or milestoneOrQuestId.questId) or tonumber(milestoneOrQuestId)
     local finalId = type(milestoneOrQuestId) == "table" and milestoneOrQuestId.finalQuestId or nil
     local inGuideStep = type(milestoneOrQuestId) == "table" and milestoneOrQuestId.inGuideStep or nil
     if not rootId then return end
 
     self:DismissMilestone(rootId)
+    if not finalId then
+        local chain = self:TraceDoableForwardChain(rootId, nil)
+        finalId = (#chain > 0) and chain[#chain] or rootId
+    end
     if not inGuideStep then
-        if not finalId then
-            local chain = self:TraceDoableForwardChain(rootId, nil)
-            finalId = (#chain > 0) and chain[#chain] or rootId
+        if addon.SetClassQuestQueued then
+            addon:SetClassQuestQueued(finalId, true)
+        else
+            addon:SetDungeonQuestQueued(finalId, true)
         end
-        addon:SetDungeonQuestQueued(finalId, true)
     end
 end
 
--- Option A ("Go Now & Return Optimally"): starts an immediate Excursion anchored to the current step!
+function ExcursionManager:ToggleClassChainRouteWeave(chainOrQuestId)
+    local rootId = type(chainOrQuestId) == "table" and (chainOrQuestId.rootQuestId or chainOrQuestId.questId) or tonumber(chainOrQuestId)
+    local finalId = type(chainOrQuestId) == "table" and chainOrQuestId.finalQuestId or nil
+    if not rootId then return false end
+    if not finalId then
+        local chain = self:TraceDoableForwardChain(rootId, nil)
+        finalId = (#chain > 0) and chain[#chain] or rootId
+    end
+    self:DismissMilestone(rootId)
+    local currentlyQueued = addon.IsClassQuestQueued and addon:IsClassQuestQueued(finalId) or false
+    if addon.SetClassQuestQueued then
+        addon:SetClassQuestQueued(finalId, not currentlyQueued)
+    end
+    return not currentlyQueued
+end
+
+-- Option A ("Go Now & Return Optimally"): starts an immediate Excursion anchored to the current step,
+-- OR stacks another chain onto an already-running Excursion while preserving the original return anchor!
 function ExcursionManager:StartExcursion(rootQuestId)
     local rxp = addon.Adapter and addon.Adapter.rxp
     local char = addon.charDb and addon.charDb.char
+    rootQuestId = tonumber(rootQuestId)
     if not (rxp and char and rootQuestId) then return false end
 
     local guide = rxp.currentGuide
     if not guide or guide.empty or type(guide.steps) ~= "table" or #guide.steps == 0 then
         return false
+    end
+
+    local guideKey = guide.key or ((guide.group or "") .. "|" .. (guide.name or ""))
+
+    -- Clear any route-weave queue entry for this chain so it isn't double-planned
+    local forwardIds = self:TraceDoableForwardChain(rootQuestId, nil)
+    local finId = (#forwardIds > 0) and forwardIds[#forwardIds] or rootQuestId
+    if char.queuedClassQuests then
+        char.queuedClassQuests[rootQuestId] = nil
+        char.queuedClassQuests[finId] = nil
+    end
+
+    local existing = char.activeExcursion
+    if existing and (not existing.anchorGuideKey or existing.anchorGuideKey == guideKey) then
+        local roots = self:GetExcursionRootIds(existing)
+        local alreadyIn = false
+        for _, rid in ipairs(roots) do
+            if rid == rootQuestId then
+                alreadyIn = true
+                break
+            end
+        end
+        if not alreadyIn then
+            tinsert(roots, rootQuestId)
+        end
+        existing.rootQuestIds = roots
+        existing.rootQuestId = roots[1]
+        self:DismissMilestone(rootQuestId)
+        addon:RequestGuideReload()
+        return true
     end
 
     -- Find first non-injected RXP step at or after current progress as our exact resume anchor!
@@ -404,10 +499,10 @@ function ExcursionManager:StartExcursion(rootQuestId)
     local stepCoords = addon.RoutePlanner:BuildStepCoordinateMap(guide)
     local returnLoc = stepCoords[anchorIdx]
     local anchorStep = guide.steps[anchorIdx]
-    local guideKey = guide.key or ((guide.group or "") .. "|" .. (guide.name or ""))
 
     char.activeExcursion = {
-        rootQuestId = tonumber(rootQuestId),
+        rootQuestId = rootQuestId,
+        rootQuestIds = { rootQuestId },
         anchorGuideKey = guideKey,
         anchorStepId = anchorStep and anchorStep.stepId or nil,
         anchorFallbackIdx = anchorIdx,
@@ -418,6 +513,28 @@ function ExcursionManager:StartExcursion(rootQuestId)
     self.jumpToExcursionStart = true
     addon:RequestGuideReload()
     return true
+end
+
+function ExcursionManager:RemoveFromExcursion(rootQuestId)
+    local char = addon.charDb and addon.charDb.char
+    local exc = char and char.activeExcursion
+    rootQuestId = tonumber(rootQuestId)
+    if not (exc and rootQuestId) then return end
+
+    local roots = self:GetExcursionRootIds(exc)
+    local remaining = {}
+    for _, rid in ipairs(roots) do
+        if rid ~= rootQuestId then
+            tinsert(remaining, rid)
+        end
+    end
+    if #remaining == 0 then
+        self:CancelExcursion()
+        return
+    end
+    exc.rootQuestIds = remaining
+    exc.rootQuestId = remaining[1]
+    addon:RequestGuideReload()
 end
 
 function ExcursionManager:CancelExcursion()
@@ -434,11 +551,12 @@ function ExcursionManager:GetActiveExcursion()
     return char and char.activeExcursion or nil
 end
 
--- Synthesizes all steps for an active Excursion + the Optimal Return Step back to `returnLoc`!
+-- Synthesizes all steps for an active Excursion (including stacked multi-chains!) + the Optimal Return Step back to `returnLoc`!
 function ExcursionManager:BuildActiveExcursionSteps(processedGuide, startStep, stepCoords)
     local char = addon.charDb and addon.charDb.char
     local exc = char and char.activeExcursion
-    if not exc or not exc.rootQuestId then
+    local roots = self:GetExcursionRootIds(exc)
+    if not exc or #roots == 0 then
         return nil, nil
     end
 
@@ -464,58 +582,74 @@ function ExcursionManager:BuildActiveExcursionSteps(processedGuide, startStep, s
     end
     local returnLoc = exc.returnLoc or stepCoords[anchorSlot]
 
-    local chainIds = self:TraceDoableForwardChain(exc.rootQuestId, returnLoc)
-    if #chainIds == 0 then
-        -- Entire excursion chain is finished! Auto-clear cleanly.
-        char.activeExcursion = nil
-        return nil, nil
-    end
-
-    local rootQ = addon.Adapter:GetQuestData(exc.rootQuestId)
-    local excTitle = (rootQ and rootQ.name) or ("Quest #" .. tostring(exc.rootQuestId))
+    local activeRoots = {}
+    local allChainIds = {}
+    local seenQuest = {}
     local synthSteps = {}
     local cursorLoc = returnLoc
     local lastFinisherLoc = nil
 
-    local pseudoCandidate = {
-        targetQuestId = chainIds[#chainIds],
-        targetQuestName = excTitle,
-        isExcursion = true,
-        isClassQuest = addon.Adapter:IsPlayerClassQuest(exc.rootQuestId),
-    }
+    for _, rootId in ipairs(roots) do
+        local subIds = self:TraceDoableForwardChain(rootId, cursorLoc)
+        local rootStepsAdded = 0
+        if #subIds > 0 then
+            local rootQ = addon.Adapter:GetQuestData(rootId)
+            local excTitle = (rootQ and rootQ.name) or ("Quest #" .. tostring(rootId))
+            local pseudoCandidate = {
+                targetQuestId = subIds[#subIds],
+                targetQuestName = excTitle,
+                isExcursion = true,
+                isClassQuest = addon.Adapter:IsPlayerClassQuest(rootId),
+            }
 
-    for _, qid in ipairs(chainIds) do
-        local tasks = addon.ChainResolver:BuildQuestStageTasks(qid, cursorLoc, {}, 9999, true)
-        if tasks then
-            for _, t in ipairs(tasks) do
-                if t.loc then
-                    cursorLoc = t.loc
-                    lastFinisherLoc = t.loc
-                end
-                local stList = addon.StepSynthesizer:SynthesizeStepsForTask(t, pseudoCandidate, processedGuide)
-                for _, st in ipairs(stList) do
-                    st.rxpbqExcursion = true
-                    tinsert(synthSteps, st)
+            for _, qid in ipairs(subIds) do
+                if not seenQuest[qid] then
+                    seenQuest[qid] = true
+                    tinsert(allChainIds, qid)
+                    local tasks = addon.ChainResolver:BuildQuestStageTasks(qid, cursorLoc, {}, 9999, true)
+                    if tasks then
+                        for _, t in ipairs(tasks) do
+                            if t.loc then
+                                cursorLoc = t.loc
+                                lastFinisherLoc = t.loc
+                            end
+                            local stList = addon.StepSynthesizer:SynthesizeStepsForTask(t, pseudoCandidate, processedGuide)
+                            for _, st in ipairs(stList) do
+                                st.rxpbqExcursion = true
+                                st.rxpbqExcursionRoot = rootId
+                                tinsert(synthSteps, st)
+                                rootStepsAdded = rootStepsAdded + 1
+                            end
+                        end
+                    end
                 end
             end
         end
+        if rootStepsAdded > 0 then
+            tinsert(activeRoots, rootId)
+        end
     end
 
-    if #synthSteps == 0 then
+    if #synthSteps == 0 or #activeRoots == 0 then
+        -- Entire excursion (including all stacked chains) is finished! Auto-clear cleanly.
         char.activeExcursion = nil
         return nil, nil
     end
+
+    exc.rootQuestIds = activeRoots
+    exc.rootQuestId = activeRoots[1]
 
     -- Append Optimal Return Step back to the exact paused guide coordinates!
     if returnLoc and returnLoc.uiMapId and returnLoc.x and returnLoc.y then
         local retDist = lastFinisherLoc and addon.Adapter:TravelDistance(lastFinisherLoc, returnLoc) or 999
         if retDist > 80 then
             local rxp = addon.Adapter.rxp
+            local primaryRoot = activeRoots[1]
             local retStep = {
-                title = "|TInterface/AddOns/GuideWeaver/Media/icon.png:13:13:0:0|t |cff33ff99↩ Return to Guide|r",
+                title = "|TInterface/AddOns/GuideWeaver/Media/icon.png:13:13:0:0|t |cff33ff99<< Return to Guide|r",
                 elements = {},
-                stepId = 0x4E000000 + (exc.rootQuestId * 4),
-                rxpbq = { questId = exc.rootQuestId, targetQuestId = exc.rootQuestId, stage = "return" },
+                stepId = 0x4E000000 + (primaryRoot * 4),
+                rxpbq = { questId = primaryRoot, targetQuestId = primaryRoot, stage = "return" },
                 rxpbqExcursion = true,
             }
             local gName = tostring(processedGuide.displayname or processedGuide.name or "Guide")
@@ -535,7 +669,7 @@ function ExcursionManager:BuildActiveExcursionSteps(processedGuide, startStep, s
         end
     end
 
-    exc.chainIds = chainIds
+    exc.chainIds = allChainIds
     exc.stepCount = #synthSteps
     return anchorSlot, synthSteps
 end
