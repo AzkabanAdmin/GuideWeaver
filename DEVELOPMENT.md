@@ -42,7 +42,7 @@ You can validate all routing, chain resolution, payoff scanning, and RXP step sy
 .\scripts\run-tests.ps1
 ```
 
-`scripts/run-tests.ps1` automatically finds `lua`, `luajit`, or VS Code's bundled `lua-language-server.exe` runtime and executes `tests/run_tests.lua` (30 end-to-end test suites mocking `RXPGuides`, `QuestieDB`, `QuestXP`, `ZoneDB`, and `HereBeDragons-2.0`).
+`scripts/run-tests.ps1` automatically finds `lua`, `luajit`, or VS Code's bundled `lua-language-server.exe` runtime and executes `tests/run_tests.lua` (33 offline test suites mocking `RXPGuides`, `QuestieDB`, `QuestXP`, `ZoneDB`, and `HereBeDragons-2.0`).
 
 ---
 
@@ -86,11 +86,16 @@ Files load in the exact order listed in `GuideWeaver.toc`:
 
 - `.pkgmeta` and `.github/workflows/release.yml` are pre-configured for **BigWigsMods/packager**.
 - `tests/`, `scripts/`, `README.md`, `DEVELOPMENT.md`, and `.github/` are excluded from packaged addon zips via `.pkgmeta`.
-- If you later create a CurseForge project:
-  1. Add your CurseForge project ID to `RXPBestQuest.toc` (`## X-Curse-Project-ID: <id>`).
-  2. Add `CF_API_KEY` to your GitHub repository's Actions Secrets.
-  3. Tag and push a release:
+- CurseForge project **1857293** is configured in `GuideWeaver.toc`.
+- Add `CF_API_KEY` to the GitHub repository's Actions Secrets to enable CurseForge uploads.
+- Tag and push a new release after updating the TOC version and changelog:
      ```powershell
-     git tag v1.0.0
-     git push origin v1.0.0
+     git tag -a vNEXT -m "Release vNEXT"
+     git push origin main
+     git push origin vNEXT
      ```
+- To retry an existing version with the repaired workflow, dispatch it from `main` while checking out its release tag:
+  ```powershell
+  gh workflow run release.yml --ref main -f release_ref=v1.4.0
+  ```
+- See [branding/RELEASE-HANDOFF.md](branding/RELEASE-HANDOFF.md) for the verified release state and remaining CurseForge steps. The packager uploads addon files; gallery images and the project description are separate updates.

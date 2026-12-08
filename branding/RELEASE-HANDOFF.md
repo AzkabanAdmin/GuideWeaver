@@ -1,0 +1,53 @@
+# GuideWeaver release handoff
+
+Updated December 7, 2026 (America/Phoenix).
+
+## Project and authorization
+
+- Repository: https://github.com/AzkabanAdmin/GuideWeaver
+- Release: https://github.com/AzkabanAdmin/GuideWeaver/releases/tag/v1.4.0
+- CurseForge project ID: **1857293**, configured in `GuideWeaver.toc`.
+- Addon code at v1.4.0: `fe85ace3fbc4a647b7c2b6a339bc3042d90aed02`.
+- User authorized pushing to GitHub, publishing to CurseForge, preparing gallery images, and updating the description.
+
+## Verified results
+
+- All **33 offline Lua test suites passed** via `scripts/run-tests.ps1`.
+- `scripts/build-release.ps1` built `dist/GuideWeaver-v1.4.0.zip`.
+- Original tag run failed: `No Git, SVN, or Hg checkout found.` Workflow lacked checkout.
+- Fixed checkout/full history, explicit `contents: write`, manual release-tag input, and warning when `CF_API_KEY` is missing. Then updated checkout to current v7 after the first run reported a deprecated Node runtime.
+- Run https://github.com/AzkabanAdmin/GuideWeaver/actions/runs/47963287946 succeeded, creating GitHub v1.4.0 with the addon ZIP and `release.json`. It skipped CurseForge because no key was configured.
+- User then supplied an upload token. It was saved as GitHub Actions secret `CF_API_KEY`. Run https://github.com/AzkabanAdmin/GuideWeaver/actions/runs/47963577424 succeeded and explicitly logged the CurseForge upload to project 1857293 followed by `Success!`. GitHub assets were uploaded successfully too. Public approval status was not verified.
+- Six gallery PNGs and a media ZIP are ready; see [MEDIA-HANDOFF.md](MEDIA-HANDOFF.md). Final images use Python crops, explicitly approved by the user, preserving real screenshot UI.
+- The media ZIP is also attached to the GitHub v1.4.0 release so another AI/computer can download it without the ignored local screenshots.
+- `branding/CURSEFORGE.md` removes the promise that upstream updates can never break compatibility and clarifies requirements and tested scope. This revised description still needs applying on the project website.
+
+## Limits and remaining work
+
+Tests run outside WoW with mocks. No new in-game smoke test was performed. Screenshots are supplied WoW Forever captures; Chapter Bridge uses the older capture. Upload acceptance is distinct from CurseForge moderation approval/public availability.
+
+1. Upload six numbered PNGs from `branding/screenshots/curseforge-v1.4.0/` with the titles/captions in MEDIA-HANDOFF.md. The user asked for images they can upload; no gallery web edits were made.
+2. Apply `branding/CURSEFORGE.md` and the short summary in MEDIA-HANDOFF.md on CurseForge. No project-description web edit was made: browser automation could not connect to its native pipe in this session. The prepared Markdown is committed for manual use.
+3. Confirm supported game versions and moderation/public status in CurseForge.
+
+## Retry only when needed
+
+Check current runs/files first to avoid duplicate CurseForge uploads.
+
+```powershell
+gh secret list --repo AzkabanAdmin/GuideWeaver
+gh run list --workflow release.yml --limit 5
+gh release view v1.4.0
+# Only if another upload attempt is needed:
+gh workflow run release.yml --ref main -f release_ref=v1.4.0
+```
+
+Dispatch from `main` for this existing tag. Rerunning the original failed tag run uses its old workflow definition and will fail again. Do not move/recreate v1.4.0. For future code releases: update TOC version/changelog, run tests/build, commit and push main, then create/push a new annotated version tag.
+
+## Credentials and references
+
+Keep the upload token only in GitHub Actions secret `CF_API_KEY`; never in source or handoff text. Generate tokens at https://authors.curseforge.com/account/api-tokens and configure them at https://github.com/AzkabanAdmin/GuideWeaver/settings/secrets/actions.
+
+- Upload API: https://support.curseforge.com/support/solutions/articles/9000197321-curseforge-upload-api
+- Packager: https://github.com/BigWigsMods/packager
+- Checkout: https://github.com/actions/checkout

@@ -41,9 +41,9 @@ Hit Level 28 while your guide is still on `25-27`? Open the **Bridge** tab (`/gw
 
 ---
 
-## Built on a Strict "Do No Harm" Guarantee
+## Designed to Keep Your Existing Guides Intact
 
-- **100% Pure Sidecar**: Zero modifications to `RXPGuides` or `Questie` files, with fault-isolated hooks (`xpcall`) so upstream addon updates never break your guide.
+- **Sidecar Design**: Leaves `RXPGuides` and `Questie` files untouched, with fault-isolated hooks (`xpcall`). Compatibility can still change when upstream addons update.
 - **Ultra-Minimal Footprint**: Tucks a tiny corner tab onto your RXP Guide Window that pops out a slim native side drawer (zero AceGUI bloat) only when clicked.
 - **1-Click Stock Preview**: `Alt-Click` the corner tab (or click **Stock**) anytime to compare your unmodified stock RXP guide vs. woven steps live.
 - **Smart Route & Quest Log Guards**: Protects against `.hs` / `.fly` teleport-line illusions, cross-zone mountain walls, RNG world-drop grinds, and `20/25` Quest Log overflows.
@@ -52,8 +52,11 @@ Hit Level 28 while your guide is still on `25-27`? Open the **Bridge** tab (`/gw
 
 ## Requirements
 
-- **RestedXP Guides** (`RXPGuides`)
-- **Questie** *(+ optional automatic deep-link integration with **Forever Dungeon Journal** when installed)*
+- **RestedXP Guides** (`RXPGuides`) for guide weaving
+- **Questie** for quest and reward data
+- **Forever Dungeon Journal** is optional; its direct quest-page links require a compatible installation.
+
+Quest availability, custom quests, and rewards depend on your client's Questie data and installed guides. Screenshots were captured on WoW Forever. The offline tests cover routing and integration behavior; they do not establish compatibility with every advertised client version.
 
 ---
 

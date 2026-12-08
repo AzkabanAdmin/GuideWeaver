@@ -32,3 +32,5 @@ Whether you outlevel a chapter after running dungeons with friends, unlock multi
 Run `./scripts/link-addon.ps1` in PowerShell to create a directory junction from your WoW `Interface\AddOns\GuideWeaver` folder to this repository, then restart WoW once (or `/reload` on subsequent edits). Run `./scripts/run-tests.ps1` to execute the offline test suite (`33` test suites).
 
 See [DEVELOPMENT.md](DEVELOPMENT.md) for architecture details and [branding/MEDIA-HANDOFF.md](branding/MEDIA-HANDOFF.md) for the CurseForge screenshot & media pipeline.
+
+For the verified v1.4.0 publishing status and remaining project-page steps, see [branding/RELEASE-HANDOFF.md](branding/RELEASE-HANDOFF.md). The [GitHub release](https://github.com/AzkabanAdmin/GuideWeaver/releases/tag/v1.4.0) includes the addon ZIP and a separate CurseForge gallery media bundle.
