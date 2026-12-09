@@ -711,13 +711,20 @@ function ChainResolver:AnalyzeGuide(guide, startStep, stepCoords)
                 and not (entry and entry.firstTurnin) then
                 local q = Adapter:GetQuestData(qid)
                 local location = Adapter:ResolveFinisherInfo(qid, routeOrigin or (stepCoords and stepCoords[startStep]))
+                if not location and addon.GuideStepIndex then
+                    local authored = addon.GuideStepIndex:GetAuthoredStages(qid, guide.group)
+                    location = authored and authored.turnin and addon.RoutePlanner:ExtractLocationFromElements(authored.turnin.elements)
+                end
                 if q and location then
                     table.insert(candidates, 1, {targetQuestId=qid, targetQuestName=q.name, chainQuestIds={qid}, rewardQuestIds={qid},
                         tasks={{questId=qid,questName=q.name,stage="turnin",loc=location}},
                         deadlineStep=#guide.steps+1, allowAfterLast=true, isCompletedTurnin=true, blocksGuide=false,
                         guideName=guide.displayname or guide.name})
                 elseif q then
-                    issues[#issues+1] = addon.Reliability:Issue({questId=qid,targetQuestName=q.name}, "no_finisher_location", "completed_turnin", qid)
+                    local issue = addon.Reliability:Issue({questId=qid,targetQuestName=q.name}, "no_finisher_location", "completed_turnin", qid)
+                    issue.isCompletedTurnin = true
+                    issue.reason = "Complete in your quest log. Could not locate the turn-in in Questie or installed guide steps; turn it in manually."
+                    issues[#issues+1] = issue
                 end
             end
         end

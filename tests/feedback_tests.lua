@@ -252,6 +252,39 @@ return function(T)
         assert(found,"The live completed quest was omitted by the stock guide")
         clearCompleted()
     end)
+    run("Completed quests without a turn-in location stay optional and explain their log status", function()
+        completedQuest(989999)
+        rxp.ProcessGuideTable(source("Unknown hand-in"))
+        local groups=BQ:GetGuideCardGroups(BQ.lastReport)
+        for _, c in ipairs(groups.attention) do assert(c.targetQuestId~=98530) end
+        local found=false
+        for _, c in ipairs(groups.optional) do
+            if c.targetQuestId==98530 then
+                found=true
+                assert(c.isCompletedTurnin and not c.blocksGuide)
+                assert(c.reason:find("Complete in your quest log",1,true))
+                assert(R:Describe(c):find("Ready turn-in",1,true))
+            end
+        end
+        assert(found,"Missing turn-in data must remain inspectable as optional")
+        clearCompleted()
+    end)
+    run("Completed recovery uses installed turn-in coordinates when Questie has none", function()
+        completedQuest(989999)
+        local index=BQ.GuideStepIndex
+        local old=index.cache[98530]
+        index.cache[98530]={turnin=T.MakeStep(99503,{".goto 1426,50,10", ".turnin 98530 >> Deliver"})}
+        local result=rxp.ProcessGuideTable(source("Authored hand-in"))
+        local found=false
+        for _, st in ipairs(result.steps) do
+            if BQ.StepContainsQuest(st,98530) then
+                found=true assert(st.rxpbq.stage=="turnin")
+            end
+        end
+        assert(found,"Installed turn-in coordinates were not used")
+        index.cache[98530]=old
+        clearCompleted()
+    end)
     run("Distant completed turn-ins are held instead of adding an overseas detour", function()
         completedQuest(106)
         local result=rxp.ProcessGuideTable(source("Distant hand-in"))

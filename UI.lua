@@ -1276,7 +1276,7 @@ function addon:GetGuideCardGroups(report)
         elseif c.inject or c.previewSuppressed then bucket = groups.woven
         elseif c.sharedCovered then bucket = groups.hidden
         elseif c.decision == "PENDING_PROMPT" then bucket = groups.attention
-        elseif c.isLookahead or (c.decision == "RECOMMENDED_SKIP" and not c.blocksGuide) then bucket = groups.optional
+        elseif c.isLookahead or ((c.isCompletedTurnin or c.decision == "RECOMMENDED_SKIP") and not c.blocksGuide) then bucket = groups.optional
         elseif c.decision == "UNRESOLVED" or c.blocksGuide then bucket = groups.attention
         else bucket = groups.hidden end
         bucket[#bucket+1] = c
