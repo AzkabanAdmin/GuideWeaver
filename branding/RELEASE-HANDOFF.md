@@ -7,7 +7,13 @@ The user explicitly authorized publishing the completed reliability/route/bridge
 - GitHub release: https://github.com/AzkabanAdmin/GuideWeaver/releases/tag/v1.4.1
 - Release notes: [CHANGELOG.md](../CHANGELOG.md); archived at [releases/v1.4.1.md](releases/v1.4.1.md).
 - `.pkgmeta` already used `manual-changelog` with Markdown. Updated the notes for this release and added a workflow guard against mismatched release tag, TOC/runtime version or changelog heading.
-- Validation and upload results are recorded below after publishing.
+- Release commit: `9509414c1d3cb7ad92db788b5eafeae4af3ac135`; annotated tag `v1.4.1` pushed to origin.
+- All **89 offline Lua suites passed**; workflow YAML and embedded release validation checked before push.
+- GitHub Actions run https://github.com/AzkabanAdmin/GuideWeaver/actions/runs/48221552715 completed successfully. Logs show `Validated v1.4.1 and its release notes`, `Using manual changelog CHANGELOG.md`, and a successful upload of `GuideWeaver-v1.4.1.zip` to CurseForge project **1857293**.
+- GitHub release notes were read back and exactly matched `CHANGELOG.md`. ZIP and `release.json` assets were downloaded. All 16 runtime files in the published ZIP match the tagged Git source content after normalizing the packager's CRLF line endings; development files, addon examples and screenshots are excluded.
+- The user's copied WoW addon installation was updated to **1.4.1**, with all 16 runtime SHA256 hashes verified against the working copy. `dist/local-install-manifest.json` records its pre-release backup.
+- CurseForge upload acceptance is verified. Its public file listing could not be read in this session, so moderation/public availability is **not verified**. Do not rerun a successful upload merely to check approval.
+- `branding/CURSEFORGE.md` was updated to match the new Bridge, visibility and review behavior; applying this separate project-description draft on the CurseForge website remains outstanding. Release changelogs are already published automatically.
 - Detailed implementation and test checklist: [LOCAL-TEST-HANDOFF.md](LOCAL-TEST-HANDOFF.md).
 
 ## Historical v1.4.0 handoff
