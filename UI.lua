@@ -32,6 +32,7 @@ local ICON_GEAR  = "|TInterface/Buttons/UI-OptionsButton:12:12:0:0|t"
 local ICON_QUEST = "|TInterface/GossipFrame/AvailableQuestIcon:11:11:0:0|t"
 
 local STATUS_SHORT = {
+    UNRESOLVED       = "|cffffaa44!|r",
     INJECT           = "|cff33ff99+|r",
     FORCED           = "|cff00ccff*|r",
     PENDING_PROMPT   = "|cffffcc33?|r",
@@ -41,6 +42,7 @@ local STATUS_SHORT = {
 }
 
 local STATUS_LABELS = {
+    UNRESOLVED       = "|cffffbb44Cannot Build Safely|r",
     INJECT           = "|cff33ff99Woven Into Route|r",
     FORCED           = "|cff00ccffForced On|r",
     PENDING_PROMPT   = "|cffffcc33Awaiting Approval|r",
@@ -49,7 +51,7 @@ local STATUS_LABELS = {
     IGNORED          = "|cffff6666Ignored|r",
 }
 
-local DRAWER_WIDTH = 304
+local DRAWER_WIDTH = 360
 local DRAWER_MIN_HEIGHT = 260
 local DRAWER_MAX_HEIGHT = 390
 local ROW_COLLAPSED_HEIGHT = 40
@@ -270,6 +272,12 @@ local function FormatChainTrail(questIds, highlightTargetId, followUpNames)
 end
 
 local function BuildPlainCandidateSubtitle(cand)
+    if addon:GetQuestOverride(cand.targetQuestId) == "ignore" or addon:IsAlertDismissed(cand.targetQuestId) or cand.decision == "IGNORED" then
+        return "Ignored for this character; Restore to reconsider"
+    end
+    if cand.decision == "UNRESOLVED" then
+        return cand.reason or addon.Reliability:Reason(cand.reasonCode)
+    end
     local Adapter = addon.Adapter
     local firstQ = (cand.chainQuestIds and cand.chainQuestIds[1]) or cand.targetQuestId
     local ctx = Adapter.GetQuestContextInfo and Adapter:GetQuestContextInfo(firstQ, nil, nil) or nil
@@ -379,7 +387,7 @@ local function ShowCandidateTooltip(owner, cand)
     _G.GameTooltip:AddLine(fmt("%s (#%d)", tostring(cand.targetQuestName), cand.targetQuestId), 1.0, 0.84, 0.2)
 
     local statusText = cand.previewSuppressed
-        and "|cff66ccffStock Preview (Paused)|r"
+        and "|cff66ccffAdded steps hidden|r"
         or (STATUS_LABELS[cand.decision] or tostring(cand.decision))
     _G.GameTooltip:AddDoubleLine("Status:", statusText, 0.7, 0.7, 0.7, 1, 1, 1)
 
@@ -396,7 +404,7 @@ local function ShowCandidateTooltip(owner, cand)
         _G.GameTooltip:AddLine("Payoff: " .. cand.payoff.summaryText, 1.0, 0.78, 0.4, true)
     end
     if cand.reason then
-        _G.GameTooltip:AddLine(cand.reason, 0.72, 0.78, 0.84, true)
+        _G.GameTooltip:AddLine(cand.explanation or addon.Reliability:Describe(cand), 0.72, 0.78, 0.84, true)
     end
     _G.GameTooltip:AddLine("Click card for quest details  |  Right-Click: Open Journal/Details", 0.45, 0.72, 0.95)
     _G.GameTooltip:Show()
@@ -613,7 +621,7 @@ function addon:ShowQuickMenu(anchorBtn)
     end
 
     tinsert(items, {
-        text = self.previewStockMode and "|cff33ff99+ Resume Woven Guide|r" or "|cff88ddffPreview Stock Guide|r",
+        text = self.previewStockMode and "|cff33ff99Show GuideWeaver steps|r" or "|cff88ddffHide GuideWeaver steps|r",
         fn = function() addon:ToggleStockPreview() end,
     })
 
@@ -683,7 +691,7 @@ function addon:InitializeUI()
 
         local report = addon.lastReport
         if addon.previewStockMode then
-            _G.GameTooltip:AddLine("Stock Preview Active: Woven steps paused", 0.55, 0.85, 1.0)
+            _G.GameTooltip:AddLine("GuideWeaver steps hidden; RestedXP remains visible", 0.55, 0.85, 1.0)
         end
         if report then
             _G.GameTooltip:AddLine(
@@ -692,11 +700,9 @@ function addon:InitializeUI()
                     report.questLogPeak or 0, report.questLogMax or 20),
                 0.72, 0.78, 0.85
             )
-            if (report.importantSkipCount or 0) > 0 then
-                _G.GameTooltip:AddLine(
-                    fmt("! %d far chain(s) need your call (rewards ahead)", report.importantSkipCount),
-                    1.0, 0.65, 0.2
-                )
+            local reviewCount = #addon:GetGuideCardGroups(report).attention
+            if reviewCount > 0 then
+                _G.GameTooltip:AddLine(fmt("%d current-route item(s) to review", reviewCount), 1.0, 0.65, 0.2)
             end
             if (report.pendingCount or 0) > 0 then
                 _G.GameTooltip:AddLine(fmt("? %d chain(s) awaiting approval", report.pendingCount), 1.0, 0.82, 0.25)
@@ -704,7 +710,7 @@ function addon:InitializeUI()
             if (report.injectedCount or 0) > 0 then
                 _G.GameTooltip:AddLine(fmt("+%d chain(s) woven (%d steps)", report.injectedCount, report.injectedStepCount or 0), 0.3, 1.0, 0.6)
             elseif (report.previewHeldCount or 0) > 0 then
-                _G.GameTooltip:AddLine(fmt("%d chain(s) paused by Stock Preview", report.previewHeldCount), 0.55, 0.82, 1.0)
+                _G.GameTooltip:AddLine(fmt("%d chain(s) hidden from the guide", report.previewHeldCount), 0.55, 0.82, 1.0)
             end
         end
 
@@ -719,7 +725,7 @@ function addon:InitializeUI()
         end
 
         _G.GameTooltip:AddLine(" ")
-        _G.GameTooltip:AddLine("Click: Open Sidecar  |  Alt-Click: Stock  |  Right-Click: Quick Menu", 0.55, 0.75, 0.95)
+        _G.GameTooltip:AddLine("Click: Open Sidecar  |  Alt-Click: Hide/show added steps  |  Right-Click: Quick Menu", 0.55, 0.75, 0.95)
         _G.GameTooltip:Show()
     end)
 
@@ -775,8 +781,8 @@ function addon:EnsureDrawer()
         tinsert(_G.UISpecialFrames, "RXPBestQuestDrawer")
     end
 
-    -- Top Header Bar (22px): [Guide] [Bridge] [Dungeons] ... [Stock] [⚙] [×]
-    local tabGuide = CreateMiniPillButton(d, 50, 18, "Guide")
+    -- Tabs above clearly labeled visibility/settings controls. [⚙] [×]
+    local tabGuide = CreateMiniPillButton(d, 60, 22, "Guide")
     tabGuide:SetPoint("TOPLEFT", d, "TOPLEFT", 5, -4)
     tabGuide.tooltipText = "Active route weaving, Class Quests & chain decisions"
     tabGuide:SetScript("OnClick", function()
@@ -786,7 +792,7 @@ function addon:EnsureDrawer()
     end)
     d.tabGuide = tabGuide
 
-    local tabBridge = CreateMiniPillButton(d, 52, 18, "Bridge")
+    local tabBridge = CreateMiniPillButton(d, 60, 22, "Bridge")
     tabBridge:SetPoint("LEFT", tabGuide, "RIGHT", 2, 0)
     tabBridge.tooltipText = "Outleveled Chapter Wrap-Up & Bridge into next guide"
     tabBridge:SetScript("OnClick", function()
@@ -797,7 +803,7 @@ function addon:EnsureDrawer()
     end)
     d.tabBridge = tabBridge
 
-    local tabDungeons = CreateMiniPillButton(d, 66, 18, "Dungeons")
+    local tabDungeons = CreateMiniPillButton(d, 80, 22, "Dungeons")
     tabDungeons:SetPoint("LEFT", tabBridge, "RIGHT", 2, 0)
     tabDungeons.tooltipText = "Dungeon Quest Checklist & Forever Dungeon Journal links"
     tabDungeons:SetScript("OnClick", function()
@@ -810,7 +816,7 @@ function addon:EnsureDrawer()
     end)
     d.tabDungeons = tabDungeons
 
-    local closeBtn = CreateMiniPillButton(d, 20, 18, "x")
+    local closeBtn = CreateMiniPillButton(d, 48, 22, "Close")
     closeBtn:SetPoint("TOPRIGHT", d, "TOPRIGHT", -4, -4)
     closeBtn.tooltipText = "Close (/gw)"
     closeBtn:SetScript("OnClick", function()
@@ -819,26 +825,30 @@ function addon:EnsureDrawer()
         addon:RefreshUI()
     end)
 
-    local gearBtn = CreateMiniPillButton(d, 22, 18, ICON_GEAR)
-    gearBtn:SetPoint("RIGHT", closeBtn, "LEFT", -2, 0)
+    local gearBtn = CreateMiniPillButton(d, 70, 22, "Settings")
+    gearBtn:SetPoint("TOPRIGHT", d, "TOPRIGHT", -5, -30)
     gearBtn.tooltipText = "Settings (/gw config)"
     gearBtn:SetScript("OnClick", function() addon:OpenSettings() end)
 
-    local stockBtn = CreateMiniPillButton(d, 44, 18, "Stock")
-    stockBtn:SetPoint("RIGHT", gearBtn, "LEFT", -2, 0)
-    stockBtn.tooltipText = "Toggle unmodified Stock RXP guide preview"
+    local stockBtn = CreateMiniPillButton(d, 150, 22, "Hide added steps")
+    stockBtn:SetPoint("TOPLEFT", d, "TOPLEFT", 5, -30)
+    stockBtn.tooltipText = "Hide only GuideWeaver-added steps. RestedXP stays visible. Click again to show added steps and return to your saved place."
     stockBtn:SetScript("OnClick", function() addon:ToggleStockPreview() end)
     d.stockBtn = stockBtn
+    for _, control in ipairs({tabGuide, tabBridge, tabDungeons, closeBtn, gearBtn, stockBtn}) do
+        if control.label.SetFontObject then control.label:SetFontObject("GameFontNormal") end
+    end
+
 
     -- Compact Sub-Header Bar (20px)
     local subText = d:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    subText:SetPoint("TOPLEFT", d, "TOPLEFT", 7, -26)
-    subText:SetWidth(205)
+    subText:SetPoint("TOPLEFT", d, "TOPLEFT", 7, -59)
+    subText:SetWidth(255)
     subText:SetJustifyH("LEFT")
     d.subText = subText
 
     local prevDungBtn = CreateMiniPillButton(d, 18, 16, "<")
-    prevDungBtn:SetPoint("TOPLEFT", d, "TOPLEFT", 5, -25)
+    prevDungBtn:SetPoint("TOPLEFT", d, "TOPLEFT", 5, -58)
     prevDungBtn:SetScript("OnClick", function()
         if self.dungeonPickerMenu then self.dungeonPickerMenu:Hide() end
         if self.activeDrawerTab == "bridge" then
@@ -888,19 +898,19 @@ function addon:EnsureDrawer()
     d.nextDungBtn = nextDungBtn
 
     local subActionBtn = CreateMiniPillButton(d, 74, 16, "Re-Scan")
-    subActionBtn:SetPoint("TOPRIGHT", d, "TOPRIGHT", -5, -25)
+    subActionBtn:SetPoint("TOPRIGHT", d, "TOPRIGHT", -5, -58)
     d.subActionBtn = subActionBtn
 
     -- Thin divider line
     local div = d:CreateTexture(nil, "ARTWORK")
     div:SetColorTexture(0.20, 0.45, 0.65, 0.45)
     div:SetHeight(1)
-    div:SetPoint("TOPLEFT", d, "TOPLEFT", 5, -44)
-    div:SetPoint("TOPRIGHT", d, "TOPRIGHT", -5, -44)
+    div:SetPoint("TOPLEFT", d, "TOPLEFT", 5, -78)
+    div:SetPoint("TOPRIGHT", d, "TOPRIGHT", -5, -78)
 
     -- ScrollFrame + Child Container
     local scroll = _G.CreateFrame("ScrollFrame", "RXPBestQuestDrawerScroll", d, "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", d, "TOPLEFT", 5, -47)
+    scroll:SetPoint("TOPLEFT", d, "TOPLEFT", 5, -81)
     scroll:SetPoint("BOTTOMRIGHT", d, "BOTTOMRIGHT", -25, 5)
     d.scroll = scroll
 
@@ -1246,6 +1256,46 @@ local function ConfigureRowExpansion(row, rowKey, questId, detailOpts, styleKey,
     return cardHeight + 3
 end
 
+-- One classification drives both cards and notification counts.
+function addon:GetGuideCardGroups(report)
+    local groups = {attention={}, woven={}, optional={}, hidden={}}
+    local raw, seen, listed = {}, {}, {}
+    for _, c in ipairs(report and report.issues or {}) do
+        raw[#raw+1] = c
+        seen[c.targetQuestId] = true
+    end
+    for _, c in ipairs(report and report.candidates or {}) do
+        if not (c.decision == "UNRESOLVED" and seen[c.targetQuestId]) then raw[#raw+1] = c end
+    end
+    for _, c in ipairs(raw) do
+        listed[c.targetQuestId] = true
+        local ignored = self:GetQuestOverride(c.targetQuestId) == "ignore" or self:IsAlertDismissed(c.targetQuestId)
+        local bucket
+        if ignored or c.decision == "IGNORED" then bucket = groups.hidden
+        elseif c.isClassChainQueue and not c.inject then bucket = groups.optional
+        elseif c.inject or c.previewSuppressed then bucket = groups.woven
+        elseif c.sharedCovered then bucket = groups.hidden
+        elseif c.decision == "PENDING_PROMPT" then bucket = groups.attention
+        elseif c.isLookahead or (c.decision == "RECOMMENDED_SKIP" and not c.blocksGuide) then bucket = groups.optional
+        elseif c.decision == "UNRESOLVED" or c.blocksGuide then bucket = groups.attention
+        else bucket = groups.hidden end
+        bucket[#bucket+1] = c
+    end
+    local char = self.charDb and self.charDb.char or {}
+    for _, choices in ipairs({char.ignoredQuests or {}, char.dismissedAlerts or {}}) do
+        for id, ignored in pairs(choices) do
+            if ignored and not listed[id] then
+                listed[id] = true
+                local quest = self.Adapter:GetQuestData(id)
+                groups.hidden[#groups.hidden+1] = {targetQuestId=id, targetQuestName=quest and quest.name or ("Quest #" .. id),
+                    decision="IGNORED", inject=false, chainQuestIds={},
+                    reason="Ignored for this character. Restore resumes automatic checks; no quest was abandoned."}
+            end
+        end
+    end
+    return groups
+end
+
 function addon:PopulateDrawer()
     local d = self.drawerFrame
     if not (d and d:IsShown()) then return end
@@ -1269,6 +1319,7 @@ function addon:PopulateDrawer()
     styleTab(d.tabBridge, tabMode == "bridge")
     styleTab(d.tabDungeons, tabMode == "dungeons")
     styleTab(d.stockBtn, self.previewStockMode)
+    d.stockBtn.label:SetText(self.previewStockMode and "Show added steps" or "Hide added steps")
 
     for _, r in ipairs(d.rows) do r:Hide() end
     for _, h in ipairs(d.headers) do h:Hide() end
@@ -1311,27 +1362,7 @@ function addon:PopulateDrawer()
         d.subActionBtn:Show()
 
         local report = self.lastReport
-        if report then
-            d.subText:SetText(fmt(
-                "Log |cffffd100%d/%d|r • |cff33ff99+%d|r woven%s",
-                report.questLogCount or 0,
-                report.questLogMax or 20,
-                report.injectedCount or 0,
-                (report.importantSkipCount or 0) > 0 and fmt(" • |cffffaa33!%d call|r", report.importantSkipCount) or ""
-            ))
-        else
-            d.subText:SetText("No active RXP guide loaded")
-        end
-
-        if report and (report.pendingCount or 0) > 0 then
-            d.subActionBtn.label:SetText("|cffffcc33Approve All|r")
-            d.subActionBtn:SetScript("OnClick", function() addon:ApproveAllPromptCandidates() end)
-        else
-            d.subActionBtn.label:SetText("Re-Scan")
-            d.subActionBtn:SetScript("OnClick", function() addon:HandleSlashCommand("reload") end)
-        end
-
-        local raw = (report and report.candidates) or {}
+        local groups = self:GetGuideCardGroups(report)
         local excMgr = addon.ExcursionManager
         local activeExc = excMgr and excMgr:GetActiveExcursion()
         local excRoots = (excMgr and activeExc) and excMgr:GetExcursionRootIds(activeExc) or {}
@@ -1346,24 +1377,15 @@ function addon:PopulateDrawer()
         end
 
         -- Bucket guide candidates into intuitive decision sections
-        local decisionList = {}
-        local wovenList = {}
-        local skippedList = {}
-        for _, c in ipairs(raw) do
-            -- Avoid duplicating a route-queued Class Chain if it's already shown in the Class section above
-            local isDuplicateQueuedClass = c.isClassChainQueue and not c.inject
-            if not isDuplicateQueuedClass then
-                if c.decision == "RECOMMENDED_SKIP" or c.decision == "PENDING_PROMPT" then
-                    tinsert(decisionList, c)
-                elseif c.inject or c.previewSuppressed or c.decision == "INJECT" or c.decision == "FORCED" then
-                    tinsert(wovenList, c)
-                else
-                    tinsert(skippedList, c)
-                end
-            end
-        end
+        local decisionList, wovenList, skippedList, optionalList = groups.attention, groups.woven, groups.hidden, groups.optional
+        d.subText:SetText(not report and "Waiting for an active RestedXP guide" or self.previewStockMode and "Added steps hidden; RestedXP visible" or fmt(
+            "Log %d/%d | +%d woven | %d to review", report and report.questLogCount or 0,
+            report and report.questLogMax or 20, report and report.injectedCount or 0, #decisionList))
+        d.subActionBtn.label:SetText("Refresh")
+        d.subActionBtn.tooltipText = "Automatic checks: login, quest changes, guide progress and travel. Last check: " .. tostring(self.lastScanReason or "Guide loaded") .. ". Click to recheck data now."
+        d.subActionBtn:SetScript("OnClick", function() addon:RequestAutomaticScan("Manual refresh", true) end)
 
-        if #excRoots == 0 and #pendingClassChains == 0 and #decisionList == 0 and #wovenList == 0 and #skippedList == 0 then
+        if #excRoots == 0 and #pendingClassChains == 0 and #decisionList == 0 and #wovenList == 0 and #skippedList == 0 and #optionalList == 0 and not addon.Reliability.notice then
             d.emptyText:SetText("All quests and prerequisites in this guide are already satisfied or in your Quest Log.")
             d.emptyText:Show()
             d.content:SetHeight(60)
@@ -1474,70 +1496,30 @@ function addon:PopulateDrawer()
             row.title:SetText(fmt("%s %s|cffffe088%s|r", dot, badge, tostring(cand.targetQuestName)))
             row.sub:SetText(BuildPlainCandidateSubtitle(cand))
 
-            local override = addon:GetQuestOverride(cand.targetQuestId)
-            if cand.decision == "PENDING_PROMPT" then
-                row.btn1.label:SetText("|cff33ff99OK|r")
-                row.btn1:SetWidth(28)
-                row.btn1.tooltipText = "Approve & weave chain"
-                row.btn1:SetScript("OnClick", function()
-                    addon:ApprovePromptCandidate(report.guideKey, cand.targetQuestId)
-                end)
-                row.btn1:Show()
-
-                row.btn2.label:SetText("Skip")
-                row.btn2:SetWidth(36)
-                row.btn2:SetScript("OnClick", function()
-                    addon:SetQuestOverride(cand.targetQuestId, "ignore")
-                end)
-                row.btn2:Show()
-            elseif override then
-                row.btn1.label:SetText("Auto")
-                row.btn1:SetWidth(38)
-                row.btn1.tooltipText = "Clear manual override"
-                row.btn1:SetScript("OnClick", function()
-                    addon:SetQuestOverride(cand.targetQuestId, nil)
-                end)
-                row.btn1:Show()
-            elseif cand.inject or cand.previewSuppressed then
-                row.btn1.label:SetText("Skip")
-                row.btn1:SetWidth(38)
-                row.btn1.tooltipText = "Ignore & remove from guide"
-                row.btn1:SetScript("OnClick", function()
-                    addon:SetQuestOverride(cand.targetQuestId, "ignore")
-                end)
-                row.btn1:Show()
-            elseif cand.decision == "RECOMMENDED_SKIP" then
-                row.btn1.label:SetText("|cff33ffccGo Now|r")
-                row.btn1:SetWidth(48)
-                row.btn1.tooltipText = "Detour now & auto-return to your paused guide step"
-                row.btn1:SetScript("OnClick", function()
-                    local firstQ = (cand.chainQuestIds and cand.chainQuestIds[1]) or cand.targetQuestId
-                    if excMgr then
-                        excMgr:StartExcursion(firstQ)
-                    else
-                        addon:SetQuestOverride(cand.targetQuestId, "force")
+            local ignored = addon:GetQuestOverride(cand.targetQuestId) == "ignore" or addon:IsAlertDismissed(cand.targetQuestId) or cand.decision == "IGNORED"
+            row.btn1.label:SetText("Review")
+            row.btn1:SetWidth(52)
+            row.btn1.tooltipText = "Expand why this quest appears, what is missing and the available actions"
+            row.btn1:SetScript("OnClick", function()
+                local key = "cand:" .. tostring(cand.targetQuestId)
+                addon.expandedRowKey = addon.expandedRowKey ~= key and key or nil
+                addon:PopulateDrawer()
+            end)
+            row.btn1:Show()
+            row.btn2.label:SetText(ignored and "Restore" or "Ignore")
+            row.btn2:SetWidth(52)
+            row.btn2.tooltipText = ignored and "Restore automatic handling and show this quest again" or
+                "Ignore for this character and remove its added steps. Restore under Ignored / Not added. This does not abandon the quest."
+            row.btn2:SetScript("OnClick", function()
+                if ignored then
+                    for _, id in ipairs(cand.chainQuestIds or {}) do
+                        if addon:GetQuestOverride(id) == "ignore" then addon:SetQuestOverride(id, nil) end
                     end
-                end)
-                row.btn1:Show()
-
-                row.btn2.label:SetText("Hide")
-                row.btn2:SetWidth(36)
-                row.btn2.tooltipText = "Dismiss alert for this character"
-                row.btn2:SetScript("OnClick", function()
-                    addon:DismissAlert(cand.targetQuestId)
-                end)
-                row.btn2:Show()
-            else
-                row.btn1.label:SetText("Force")
-                row.btn1:SetWidth(42)
-                row.btn1.tooltipText = "Force weave this chain into current guide"
-                row.btn1:SetScript("OnClick", function()
-                    addon:SetQuestOverride(cand.targetQuestId, "force")
-                end)
-                row.btn1:Show()
-            end
-
-            row.title:SetWidth(row.btn2:IsShown() and (rowW - 96) or (rowW - 52))
+                    addon:SetQuestOverride(cand.targetQuestId, nil)
+                else addon:SetQuestOverride(cand.targetQuestId, "ignore") end
+            end)
+            row.btn2:Show()
+            row.title:SetWidth(rowW - 118)
 
             local rewardLabels = {}
             if cand.payoff and cand.payoff.notableRewards then
@@ -1553,21 +1535,53 @@ function addon:PopulateDrawer()
                 totalXP = cand.totalXP,
                 fullChainXP = cand.fullChainXP,
                 rewardLabels = (#rewardLabels > 0) and rewardLabels or nil,
-                whyText = cand.reason,
-                secondaryBtnText = (not cand.inject and excMgr) and "|cff33ffccExcursion Now|r" or nil,
-                secondaryBtnTooltip = "Detour immediately to complete this chain and auto-return to your paused guide step",
-                secondaryBtnFn = (not cand.inject and excMgr) and function()
-                    excMgr:StartExcursion(firstQ)
-                end or nil,
+                whyText = addon.Reliability:Describe(cand),
+                secondaryBtnText = (not ignored and cand.decision == "PENDING_PROMPT") and "Approve catch-up" or
+                    (not ignored and not cand.inject and not cand.previewSuppressed and cand.decision ~= "UNRESOLVED" and excMgr) and "Take detour now" or nil,
+                secondaryBtnTooltip = "Approve adds validated steps to your route. A detour pauses the guide and returns afterward.",
+                secondaryBtnFn = function()
+                    if cand.decision == "PENDING_PROMPT" then addon:ApprovePromptCandidate(report.guideKey, cand.targetQuestId)
+                    elseif excMgr then excMgr:StartExcursion(firstQ) end
+                end,
             }, styleKey, function(selfRow) ShowCandidateTooltip(selfRow, cand) end)
             yOffset = yOffset + adv
         end
 
-        -- SECTION 2: Needs Your Call (`RECOMMENDED_SKIP` / `PENDING_PROMPT`)
+        if addon.Reliability.notice then
+            AddSectionHeader("|cffffbb44SAVED RETURN / DETOUR|r")
+            local row = NextRowAtCurrentY()
+            row.title:SetText("Saved progress needs your review")
+            row.title:SetWidth(rowW - 110)
+            row.sub:SetText(addon.Reliability.notice)
+            row.btn1.label:SetText(addon.Reliability.confirmApproximate and "Confirm" or "Resume")
+            row.btn1:SetWidth(50)
+            row.btn1:SetScript("OnClick", function() addon:ResumeRecovery(addon.Reliability.confirmApproximate) end)
+            if addon.Reliability.pendingRestore or activeExc or (addon.ChapterBridge and addon.ChapterBridge:GetActiveBridge()) then row.btn1:Show() end
+            row.btn2.label:SetText("Dismiss") row.btn2:SetWidth(48)
+            row.btn2:SetScript("OnClick", function() addon:DiscardRecovery() end)
+            row.btn2:Show()
+            yOffset = yOffset + ROW_COLLAPSED_HEIGHT
+        end
+        table.sort(decisionList, function(a,b)
+            if (a.decision == "UNRESOLVED") ~= (b.decision == "UNRESOLVED") then return a.decision == "UNRESOLVED" end
+            if (a.blocksGuide and true or false) ~= (b.blocksGuide and true or false) then return a.blocksGuide and true or false end
+            return (a.deadlineStep or 99999) < (b.deadlineStep or 99999)
+        end)
+        -- SECTION 2: Needs Your Call
         if #decisionList > 0 then
             AddSectionHeader(fmt("%s |cffffbb44NEEDS YOUR CALL (%d)|r", ICON_ALERT, #decisionList))
             for _, c in ipairs(decisionList) do
                 RenderCandidateRow(c, "decision")
+            end
+        end
+
+        if #optionalList > 0 then
+            AddSectionHeader(fmt("%s OPTIONAL DETOURS (%d)", self.showOptionalInDrawer and "v" or ">", #optionalList), function()
+                self.showOptionalInDrawer = not self.showOptionalInDrawer
+                self:PopulateDrawer()
+            end)
+            if self.showOptionalInDrawer then
+                for _, c in ipairs(optionalList) do RenderCandidateRow(c, "muted") end
             end
         end
 
@@ -1583,7 +1597,7 @@ function addon:PopulateDrawer()
         if #skippedList > 0 then
             local arrow = self.showSkippedInDrawer and "v" or ">"
             local hint = self.showSkippedInDrawer and "Click to collapse" or "Click to inspect"
-            AddSectionHeader(fmt("|cff99aabb%s OTHER / SKIPPED (%d)|r |cff667788- %s|r", arrow, #skippedList, hint), function()
+            AddSectionHeader(fmt("|cff99aabb%s IGNORED / NOT ADDED (%d)|r |cff667788- %s|r", arrow, #skippedList, hint), function()
                 self.showSkippedInDrawer = not self.showSkippedInDrawer
                 self:PopulateDrawer()
             end)
@@ -1616,107 +1630,120 @@ function addon:PopulateDrawer()
 
         local activeBr = addon.ChapterBridge:GetActiveBridge()
         local stepCoords = addon.RoutePlanner:BuildStepCoordinateMap(curGuide)
-        local eval = addon.ChapterBridge:EvaluateBridge(curGuide, 1, stepCoords, self.selectedBridgeHop)
+        local startStep = 1
+        if rxp.GetGuideProgress then
+            local ok, index = pcall(rxp.GetGuideProgress, curGuide)
+            if ok then startStep = index or 1 end
+        end
+        local eval = addon.ChapterBridge:EvaluateBridge(curGuide, startStep, stepCoords, self.selectedBridgeHop)
         if not (eval and eval.hasNextGuide and eval.targetInfo) then
-            d.dungTitle:SetText("Final Chapter")
+            d.dungTitle:SetText("No next chapter")
             d.subActionBtn:Hide()
-            d.emptyText:SetText("This guide has no #next chapter configured to bridge into.")
+            d.emptyText:SetText("This guide has no next chapter configured.")
             d.emptyText:Show()
             d.content:SetHeight(60)
             return
         end
-
+        addon.ChapterBridge.lastIssues = eval.blockedIssues
         self.selectedBridgeHop = eval.hopIndex
-        if addon.ChapterBridge then
-            addon.ChapterBridge.selectedHopIndex = eval.hopIndex
-        end
-        d.dungTitle:SetText(fmt("v -> |cffffe088%s|r", tostring(eval.targetInfo.displayName)))
-
+        addon.ChapterBridge.selectedHopIndex = eval.hopIndex
+        d.dungTitle:SetText(tostring(eval.targetInfo.displayName))
+        local extras = activeBr and activeBr.includeExtras or (not activeBr and addon.bridgeIncludeExtras)
+        local required = eval.requiredQuests or {}
+        local optional = eval.optionalQuests or {}
+        local departure = eval.departureTurnins or {}
+        local blocked = eval.blockedIssues or {}
         if activeBr then
-            d.subActionBtn.label:SetText("|cffff8888Cancel|r")
-            d.subActionBtn.tooltipText = "Cancel Interim Bridge and restore original guide"
-            d.subActionBtn:SetScript("OnClick", function()
-                addon.ChapterBridge:CancelBridge()
-            end)
+            d.subActionBtn.label:SetText("Cancel")
+            d.subActionBtn.tooltipText = "Cancel preparation and return to the original guide step"
+            d.subActionBtn:SetScript("OnClick", function() addon.ChapterBridge:CancelBridge() end)
+        elseif not eval.canStart then
+            d.subActionBtn.label:SetText("Review")
+            d.subActionBtn.tooltipText = "A required quest could not be verified; review the issues before changing chapters"
+            d.subActionBtn:SetScript("OnClick", function() addon:ShowDiagnosticReport() end)
         else
-            local totalPrep = #eval.abandonList + #eval.wrapUpQuests + #eval.missedFPs
-            d.subActionBtn.label:SetText(totalPrep == 0 and "|cff33ff99Jump >>|r" or "|cff33ffccBridge >>|r")
-            d.subActionBtn.tooltipText = totalPrep == 0
-                and "0 missing pre-reqs or filler: load target guide immediately!"
-                or "Replace remaining filler with a compact Bridge route (drop filler -> finish pre-reqs/FPs -> advance)"
-            d.subActionBtn:SetScript("OnClick", function()
-                addon.ChapterBridge:StartBridge(eval.hopIndex)
-            end)
+            local count = #required + #departure + (extras and (#optional + #eval.missedFPs) or 0)
+            d.subActionBtn.label:SetText(count == 0 and "Load" or "Start")
+            d.subActionBtn.tooltipText = "Follow the preparation steps, then load the selected chapter. Other quests stay in your log."
+            d.subActionBtn:SetScript("OnClick", function() addon.ChapterBridge:StartBridge(eval.hopIndex) end)
         end
-
-        -- Overview Banner Row
-        local sumRow = NextRowAtCurrentY()
-        local statusTag = eval.isOutleveled
-            and fmt("|cffffcc44Outleveled (Lv%d > %s)|r", eval.playerLevel, tostring(eval.currentMax))
-            or fmt("|cff88ccffChapter Preview (Lv%d)|r", eval.playerLevel)
-        sumRow.title:SetText(fmt(">> %s", statusTag))
-        sumRow.sub:SetText(fmt("Skips %d filler steps • %d drop • %d finish",
-            eval.skippedStepCount or 0, #eval.abandonList, #eval.wrapUpQuests + #eval.missedFPs))
-        sumRow.title:SetWidth(rowW - 64)
-        if #eval.abandonList > 0 then
-            sumRow.btn1.label:SetText("|cffff8866Drop All|r")
-            sumRow.btn1:SetWidth(54)
-            sumRow.btn1.tooltipText = "Abandon all safe outleveled filler quests in your Quest Log now"
-            sumRow.btn1:SetScript("OnClick", function()
-                addon.ChapterBridge:AbandonSafeQuests(curGuide)
-            end)
-            sumRow.btn1:Show()
-        end
-        yOffset = yOffset + ConfigureRowExpansion(sumRow, nil, nil, nil, "decision")
-
-        if #eval.missedFPs > 0 then
-            AddSectionHeader(fmt("|cff66ddff+ GRAB FLIGHT PATHS (%d)|r", #eval.missedFPs))
-            for _, fp in ipairs(eval.missedFPs) do
+        local summary = NextRowAtCurrentY()
+        summary.title:SetText(activeBr and "Follow the Bridge steps in RestedXP" or "Prepare, then change chapter")
+        summary.sub:SetText(#blocked > 0 and "Resolve the requirements below before starting."
+            or (#required + #departure == 0 and "No catch-up needed. Other quests stay in your log."
+            or string.format("%d required + %d nearby turn-in(s), then change chapter.", #required, #departure)))
+        summary.title:SetWidth(rowW - 14)
+        yOffset = yOffset + ConfigureRowExpansion(summary, nil, nil, nil, "decision")
+        if #blocked > 0 then
+            AddSectionHeader("|cffffbb44RESOLVE BEFORE STARTING|r")
+            for _, issue in ipairs(blocked) do
                 local row = NextRowAtCurrentY()
-                row.title:SetText(fmt("|cff66ddff[FP] %s|r", tostring(fp.label)))
-                row.sub:SetText("Grab Flight Path before leaving zone")
+                local qid = issue.blockingQuestId or issue.targetQuestId
+                local q = qid and addon.Adapter:GetQuestData(qid)
+                row.title:SetText(q and q.name or "Unverified prerequisite")
                 row.title:SetWidth(rowW - 14)
-                yOffset = yOffset + ConfigureRowExpansion(row, nil, nil, nil, "ready")
+                row.sub:SetText(issue.reason)
+                yOffset = yOffset + ConfigureRowExpansion(row, "bri:" .. tostring(qid), qid, {whyText=issue.reason}, "decision")
             end
         end
-
-        if #eval.wrapUpQuests > 0 then
-            AddSectionHeader(fmt("%s |cffffcc55FINISH BEFORE ADVANCING (%d)|r", ICON_QUEST, #eval.wrapUpQuests))
-            for _, wq in ipairs(eval.wrapUpQuests) do
+        if #required > 0 then
+            AddSectionHeader("|cff66ee99REQUIRED FOR NEXT CHAPTER|r")
+            for _, item in ipairs(addon.ChapterBridge:OrderBridgeQuests(required, addon.Adapter:GetPlayerRoutePosition())) do
                 local row = NextRowAtCurrentY()
-                local icon = (wq.kind == "READY_TURNIN") and ICON_READY or ICON_QUEST
-                row.title:SetText(fmt("%s |cffffe088%s|r", icon, tostring(wq.name)))
-                row.sub:SetText(fmt("|cff66ee99%s|r • %s", FormatCompactXP(wq.xp), tostring(wq.reason)))
+                row.title:SetText(item.name)
                 row.title:SetWidth(rowW - 14)
-                yOffset = yOffset + ConfigureRowExpansion(row, "brw:" .. tostring(wq.questId), wq.questId, {
-                    totalXP = wq.xp,
-                    whyText = wq.reason,
-                }, "woven")
+                row.sub:SetText(item.reason)
+                yOffset = yOffset + ConfigureRowExpansion(row, "brw:"..item.questId, item.questId, {whyText=item.reason}, "woven")
             end
         end
-
-        if #eval.abandonList > 0 then
-            AddSectionHeader(fmt("|cffff8877x SAFE TO DROP (%d)|r", #eval.abandonList))
-            for _, ab in ipairs(eval.abandonList) do
+        if #departure > 0 then
+            AddSectionHeader("|cff66ee99COMPLETED TURN-INS ON THE WAY|r")
+            for _, item in ipairs(departure) do
                 local row = NextRowAtCurrentY()
-                row.title:SetText(fmt("|cffff7766x %s|r", tostring(ab.name)))
-                row.sub:SetText(tostring(ab.reason))
-                row.title:SetWidth(rowW - 52)
-                row.btn1.label:SetText("Drop")
-                row.btn1:SetWidth(40)
-                row.btn1.tooltipText = "Abandon this outleveled quest now"
-                row.btn1:SetScript("OnClick", function()
-                    if addon.Adapter:AbandonQuestById(ab.questId) then
-                        addon:RequestGuideReload()
-                    end
-                end)
-                row.btn1:Show()
-                yOffset = yOffset + ConfigureRowExpansion(row, "bra:" .. tostring(ab.questId), ab.questId, {
-                    whyText = ab.reason,
-                }, "muted")
+                row.title:SetText(item.name) row.title:SetWidth(rowW - 14)
+                row.sub:SetText("Complete in your quest log. Turn in before leaving.")
+                yOffset = yOffset + ConfigureRowExpansion(row, "brt:"..item.questId, item.questId, {whyText=item.reason}, "ready")
             end
         end
-
+        if #optional > 0 or #eval.missedFPs > 0 then
+            AddSectionHeader(extras and "|cff88bbdd[-] OPTIONAL EXTRAS INCLUDED|r" or "|cff88bbdd[+] OPTIONAL TURN-INS / FLIGHT PATHS|r", not activeBr and function()
+                addon.bridgeIncludeExtras = not addon.bridgeIncludeExtras
+                addon:PopulateDrawer()
+            end or nil)
+            if extras then
+                for _, item in ipairs(optional) do
+                    local row = NextRowAtCurrentY()
+                    row.title:SetText(item.name) row.title:SetWidth(rowW - 14)
+                    row.sub:SetText("Optional: " .. item.reason)
+                    yOffset = yOffset + ConfigureRowExpansion(row, "bro:"..item.questId, item.questId, {whyText=item.reason}, "ready")
+                end
+                for _, fp in ipairs(eval.missedFPs) do
+                    local row = NextRowAtCurrentY()
+                    row.title:SetText(fp.label) row.title:SetWidth(rowW - 14)
+                    row.sub:SetText("Optional guide flight path; check whether you already know it.")
+                    yOffset = yOffset + ConfigureRowExpansion(row, nil, nil, nil, "ready")
+                end
+            end
+        end
+        if #eval.abandonList > 0 then
+            AddSectionHeader("|cff8899aa[+] REVIEW OTHER QUESTS (OPTIONAL)|r", function()
+                addon.reviewBridgeCleanup = not addon.reviewBridgeCleanup
+                addon:PopulateDrawer()
+            end)
+            if addon.reviewBridgeCleanup then
+                for _, item in ipairs(eval.abandonList) do
+                    local row = NextRowAtCurrentY()
+                    row.title:SetText(item.name) row.title:SetWidth(rowW-52)
+                    row.sub:SetText("Not used by this chapter. Keep unless you choose otherwise.")
+                    row.btn1.label:SetText("Drop") row.btn1:SetWidth(40)
+                    row.btn1:SetScript("OnClick", function()
+                        if addon.Adapter:AbandonQuestById(item.questId) then addon:RequestGuideReload() end
+                    end)
+                    row.btn1:Show()
+                    yOffset = yOffset + ConfigureRowExpansion(row,"bra:"..item.questId,item.questId,{whyText=item.reason},"muted")
+                end
+            end
+        end
         d.content:SetHeight(math_max(60, yOffset + 4))
     else
         -- [Dungeons] Pre-Quest Ready Check & Forever Dungeon Journal Deep-Link Tab
@@ -1763,10 +1790,12 @@ function addon:PopulateDrawer()
         end
 
         -- Group Dungeon entries cleanly so players immediately see what needs outdoor prep vs direct pickup!
-        local needsList, activeOrReadyList, doneList = {}, {}, {}
+        local needsList, activeOrReadyList, doneList, waitingList = {}, {}, {}, {}
         for _, e in ipairs(entries) do
             if e.status == "NEEDS_CHAIN" then
                 tinsert(needsList, e)
+            elseif e.status == "WAITING_ITEM" then
+                tinsert(waitingList, e)
             elseif e.status == "DONE" then
                 tinsert(doneList, e)
             else
@@ -1817,7 +1846,11 @@ function addon:PopulateDrawer()
                 row.btn2:Show()
                 row.title:SetWidth(rowW - 94)
             else
-                if entry.status == "DONE" then
+                if entry.status == "WAITING_ITEM" then
+                    styleKey = "muted"
+                    row.title:SetText(entry.name)
+                    row.sub:SetText("Requires a starter item you do not have")
+                elseif entry.status == "DONE" then
                     styleKey = "muted"
                     row.title:SetText(fmt("%s |cff55aa66%s|r |cff667788(Lv%d)|r", ICON_READY, entry.name, entry.questLevel or 1))
                     row.sub:SetText("Completed on this character")
@@ -1872,6 +1905,10 @@ function addon:PopulateDrawer()
             for _, e in ipairs(needsList) do RenderDungeonRow(e) end
         end
 
+        if #waitingList > 0 then
+            AddSectionHeader("|cffffbb44WAITING FOR QUEST-START ITEM|r")
+            for _, entry in ipairs(waitingList) do RenderDungeonRow(entry) end
+        end
         if #activeOrReadyList > 0 then
             AddSectionHeader(fmt("%s |cff66ddffREADY / IN QUEST LOG (%d)|r", ICON_QUEST, #activeOrReadyList))
             for _, e in ipairs(activeOrReadyList) do RenderDungeonRow(e) end
@@ -2029,7 +2066,7 @@ function addon:RefreshUI()
         local inj = report and (report.injectedCount or 0) or 0
         local held = report and (report.previewHeldCount or 0) or 0
         local pend = report and (report.pendingCount or 0) or 0
-        local impSkip = report and (report.importantSkipCount or 0) or 0
+        local impSkip = #self:GetGuideCardGroups(report).attention
         local qDung = self.DungeonPrep and self.DungeonPrep:GetTotalQueuedCount() or 0
         local qClass = self.GetQueuedClassQuestCount and self:GetQueuedClassQuestCount() or 0
         local activeExc = self.ExcursionManager and self.ExcursionManager:GetActiveExcursion()
@@ -2058,7 +2095,7 @@ function addon:RefreshUI()
                 self.badgeFrame.idleAlpha = 0.96
                 ApplyDarkBackdrop(self.badgeFrame, 0.05, 0.13, 0.14, 0.94, 0.25, 0.90, 0.75, 0.92)
             elseif self.previewStockMode then
-                self.badgeFrame.label:SetText("|cff88ddffStock|r")
+                self.badgeFrame.label:SetText("|cff88ddffHidden|r")
                 self.badgeFrame.idleAlpha = 0.92
                 ApplyDarkBackdrop(self.badgeFrame, 0.06, 0.13, 0.20, 0.92, 0.35, 0.75, 0.95, 0.9)
             elseif milestone or availClassCount > 0 then

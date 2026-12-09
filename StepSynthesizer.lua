@@ -22,7 +22,10 @@ local STAGE_OFFSET = {
 
 -- Deterministic stepId in a reserved high range so RXP's `SaveGuideProgress` /
 -- `GetGuideProgress` keeps exact step lock across `/reload` and re-injections.
-function StepSynthesizer:ComputeDeterministicStepId(questId, stage, subIdx)
+function StepSynthesizer:ComputeDeterministicStepId(questId, stage, subIdx, context)
+    if (subIdx or 0) > 0 or context then
+        return addon.Reliability:ExtraStepId(table.concat({questId or 0, stage or "", subIdx or 0, context or "route"}, ":"))
+    end
     return 0x40000000 + ((questId or 0) * 16) + (STAGE_OFFSET[stage] or 0) + (subIdx or 0)
 end
 
@@ -32,7 +35,9 @@ local WOVEN_HUB_TITLE = WOVEN_ICON .. " |cff55ddffWoven Hub Step|r"
 local EXCURSION_STEP_TITLE = WOVEN_ICON .. " |cff66ffccExcursion Step|r"
 
 local function BuildSubtleStepNote(task, candidate)
-    if candidate.isExcursion then
+    if candidate.isCompletedTurnin then
+        return fmt("%s |cff66ffccReady turn-in: %s|r", WOVEN_ICON, candidate.targetQuestName)
+    elseif candidate.isExcursion then
         return fmt("%s |cff66ffccPower-Spike Excursion: %s|r", WOVEN_ICON, candidate.targetQuestName)
     elseif candidate.isBreadcrumb and candidate.unlocksQuestName then
         return fmt("%s |cff88ccffBreadcrumb for %s|r", WOVEN_ICON, candidate.unlocksQuestName)
@@ -76,9 +81,11 @@ local function CompileDslLinesToStep(rxp, guide, lines, step)
     rxp.lastObjective = nil
     rxp.lastElement = nil
 
+    local success = true
     for _, line in ipairs(lines) do
         if line and line ~= "" then
-            pcall(rxp.ParseLine, line, step, rxp.functions)
+            local ok, result = pcall(rxp.ParseLine, line, step, rxp.functions)
+            if not ok or result == false then success = false break end
         end
     end
 
@@ -94,6 +101,37 @@ local function CompileDslLinesToStep(rxp, guide, lines, step)
     rxp.step = prevStep
     rxp.lastObjective = prevLastObj
     rxp.lastElement = prevLastEl
+    return success
+end
+
+local STAGES = {accept = {accept=true, daily=true, acceptmultiple=true},
+    complete = {complete=true}, turnin = {turnin=true, dailyturnin=true, turninmultiple=true}}
+
+function StepSynthesizer:ValidateTaskSteps(task, steps)
+    if type(steps) ~= "table" or #steps == 0 then return false, "synthesis_failed" end
+    local tags, found, objectives = STAGES[task.stage], false, {}
+    if not tags then return false, "missing_quest_action" end
+    for _, step in ipairs(steps) do
+        local hasAction = false
+        for _, el in ipairs(step.elements or {}) do
+            local matches = el.questId == task.questId
+            for _, qid in ipairs(el.ids or {}) do if math.abs(qid) == task.questId then matches = true end end
+            if tags[el.tag] and matches then
+                if el.step ~= step then return false, "missing_quest_action" end
+                hasAction, found = true, true
+                if el.obj then objectives[tonumber(el.obj)] = true end
+            end
+        end
+        if not hasAction then return false, "missing_quest_action" end
+    end
+    for _, index in ipairs(task.objIndices or {}) do
+        if not objectives[tonumber(index)] then return false, "missing_quest_objective" end
+    end
+    return found, found and nil or "missing_quest_action"
+end
+
+function StepSynthesizer:CompileLines(rxp, guide, lines, step)
+    return CompileDslLinesToStep(rxp, guide, lines, step)
 end
 
 local function BuildStepFromAuthoredTemplate(rxp, tmpl, step, noteLine, guide)
@@ -139,6 +177,10 @@ local function FormatGotoLine(loc)
 end
 
 function StepSynthesizer:SynthesizeStepsForTask(task, candidate, guide)
+    if task.stage == "accept" then
+        local available, code = addon.Adapter:GetQuestStartAvailability(task.questId)
+        if not available then return {}, code end
+    end
     local rxp = addon.Adapter and addon.Adapter.rxp
     if not rxp or type(rxp.ParseLine) ~= "function" then
         return {}
@@ -150,7 +192,7 @@ function StepSynthesizer:SynthesizeStepsForTask(task, candidate, guide)
     local results = {}
 
     -- 1. Try RXP-authored step template first
-    local authored = addon.GuideStepIndex and addon.GuideStepIndex:GetAuthoredStages(task.questId, guide and guide.group)
+    local authored = not candidate.isCompletedTurnin and addon.GuideStepIndex and addon.GuideStepIndex:GetAuthoredStages(task.questId, guide and guide.group)
     if authored then
         if task.stage == "accept" and authored.accept then
             local step = {
@@ -160,7 +202,7 @@ function StepSynthesizer:SynthesizeStepsForTask(task, candidate, guide)
                 rxpbq = { questId = task.questId, targetQuestId = candidate.targetQuestId, stage = "accept" },
             }
             BuildStepFromAuthoredTemplate(rxp, authored.accept, step, noteLine, guide)
-            if #step.elements > 0 then
+            if self:ValidateTaskSteps(task, {step}) then
                 return { step }
             end
         elseif task.stage == "turnin" and authored.turnin then
@@ -171,7 +213,7 @@ function StepSynthesizer:SynthesizeStepsForTask(task, candidate, guide)
                 rxpbq = { questId = task.questId, targetQuestId = candidate.targetQuestId, stage = "turnin" },
             }
             BuildStepFromAuthoredTemplate(rxp, authored.turnin, step, noteLine, guide)
-            if #step.elements > 0 then
+            if self:ValidateTaskSteps(task, {step}) then
                 return { step }
             end
         elseif task.stage == "complete" and authored.complete and #authored.complete > 0 then
@@ -180,6 +222,7 @@ function StepSynthesizer:SynthesizeStepsForTask(task, candidate, guide)
                     title = stepTitle,
                     elements = {},
                     stepId = self:ComputeDeterministicStepId(task.questId, "complete", subIdx - 1),
+                    legacyStepId = subIdx > 1 and (0x40000000 + task.questId * 16 + 2 + subIdx - 1) or nil,
                     rxpbq = { questId = task.questId, targetQuestId = candidate.targetQuestId, stage = "complete" },
                 }
                 BuildStepFromAuthoredTemplate(rxp, tmpl, step, (subIdx == 1) and noteLine or nil, guide)
@@ -187,12 +230,13 @@ function StepSynthesizer:SynthesizeStepsForTask(task, candidate, guide)
                     tinsert(results, step)
                 end
             end
-            if #results > 0 then
+            if self:ValidateTaskSteps(task, results) then
                 return results
             end
         end
     end
 
+    results = {}
     -- 2. Synthesize RXP DSL lines directly from QuestieDB metadata
     local lines = {}
     local loc = task.loc
@@ -284,13 +328,15 @@ function StepSynthesizer:SynthesizeStepsForTask(task, candidate, guide)
             stage = task.stage,
         },
     }
-    CompileDslLinesToStep(rxp, guide, lines, step)
+    if not CompileDslLinesToStep(rxp, guide, lines, step) then return {}, "parser_failed" end
     AppendVisibleNoteElement(step, noteLine)
 
     if #step.elements > 0 then
         tinsert(results, step)
     end
 
+    local valid, reason = self:ValidateTaskSteps(task, results)
+    if not valid then return {}, reason end
     return results
 end
 
@@ -362,6 +408,7 @@ function StepSynthesizer:MergeSameHubSteps(stepsAtSlot)
                         stage = base.rxpbq.stage,
                         mergedQuestIds = {},
                         mergedTargetIds = {},
+                        mergedStepIds = {},
                         stagesByQuest = {},
                     },
                 }
@@ -371,6 +418,8 @@ function StepSynthesizer:MergeSameHubSteps(stepsAtSlot)
                 local noteLines = {}
 
                 for _, srcStep in ipairs(group) do
+                    tinsert(combined.rxpbq.mergedStepIds, srcStep.stepId)
+                    for _, alias in ipairs(srcStep.rxpbq.mergedStepIds or {}) do tinsert(combined.rxpbq.mergedStepIds, alias) end
                     tinsert(combined.rxpbq.mergedQuestIds, srcStep.rxpbq.questId)
                     tinsert(combined.rxpbq.mergedTargetIds, srcStep.rxpbq.targetQuestId)
                     combined.rxpbq.stagesByQuest[srcStep.rxpbq.questId] = srcStep.rxpbq.stage

@@ -24,6 +24,7 @@ if (Test-Path $ZipPath) {
 $IncludeRelPaths = @(
     "GuideWeaver.toc",
     "Core.lua",
+    "Reliability.lua",
     "Settings.lua",
     "GuideStepIndex.lua",
     "PayoffAnalyzer.lua",

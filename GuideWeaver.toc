@@ -2,7 +2,7 @@
 ## Title: GuideWeaver |cff00ccff(for RestedXP & Questie)|r
 ## Notes: Smart prerequisite weaver, Outleveled Chapter Bridge, Class Power-Spike excursions, visual Chain & Loot preview, and Dungeon Journal sidecar for RestedXP Guides.
 ## Author: Jaxte
-## Version: 1.4.0
+## Version: 1.4.1
 ## IconTexture: Interface\AddOns\GuideWeaver\Media\icon.png
 ## Category: Quests
 ## Dependencies: Questie
@@ -13,6 +13,7 @@
 ## X-Curse-Project-ID: 1857293
 
 Core.lua
+Reliability.lua
 Settings.lua
 GuideStepIndex.lua
 PayoffAnalyzer.lua

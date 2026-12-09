@@ -9,7 +9,7 @@ on:
       release_ref:
         description: Existing release tag to package (for example v1.4.0)
         required: true
-        default: v1.4.0
+        default: v1.4.1
 
 permissions:
   contents: write
@@ -23,6 +23,25 @@ jobs:
         with:
           ref: ${{ inputs.release_ref || github.ref }}
           fetch-depth: 0
+
+      - name: Validate version and release notes
+        env:
+          RELEASE_TAG: ${{ inputs.release_ref || github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          tag = os.environ["RELEASE_TAG"]
+          toc = Path("GuideWeaver.toc").read_text()
+          version = re.search(r"^## Version: (.+)$", toc, re.M).group(1).strip()
+          core = Path("Core.lua").read_text()
+          notes = Path("CHANGELOG.md").read_text()
+          assert tag == "v" + version, "Release tag and TOC version differ"
+          assert 'addon.version = "' + version + '"' in core, "Runtime and TOC versions differ"
+          assert notes.splitlines()[0] == "# GuideWeaver " + tag, "Changelog must describe this release"
+          assert len(notes.splitlines()) >= 5, "Release notes are missing"
+          print("Validated " + tag + " and its release notes")
+          PY
 
       - name: Report publishing configuration
         env:

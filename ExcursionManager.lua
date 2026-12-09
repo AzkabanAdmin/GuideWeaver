@@ -440,6 +440,10 @@ function ExcursionManager:StartExcursion(rootQuestId)
     local char = addon.charDb and addon.charDb.char
     rootQuestId = tonumber(rootQuestId)
     if not (rxp and char and rootQuestId) then return false end
+    if char.activeBridge or (char.activeExcursion and char.activeExcursion.suspended) then
+        addon:Notify("Resume or cancel the saved detour before starting another excursion.")
+        return false
+    end
 
     local guide = rxp.currentGuide
     if not guide or guide.empty or type(guide.steps) ~= "table" or #guide.steps == 0 then
@@ -501,6 +505,7 @@ function ExcursionManager:StartExcursion(rootQuestId)
     local anchorStep = guide.steps[anchorIdx]
 
     char.activeExcursion = {
+        anchor = addon.Reliability:CaptureAnchor(guide, anchorIdx),
         rootQuestId = rootQuestId,
         rootQuestIds = { rootQuestId },
         anchorGuideKey = guideKey,
@@ -540,10 +545,11 @@ end
 function ExcursionManager:CancelExcursion()
     local char = addon.charDb and addon.charDb.char
     if not (char and char.activeExcursion) then return end
-    local anchorStepId = char.activeExcursion.anchorStepId
+    local anchor = addon.Reliability:ActionAnchor(char.activeExcursion)
     char.activeExcursion = nil
-    self.restoreAnchorStepId = anchorStepId
-    addon:RequestGuideReload()
+    self.restoreAnchorStepId = nil
+    self.jumpToExcursionStart = nil
+    addon.Reliability:Restore(anchor)
 end
 
 function ExcursionManager:GetActiveExcursion()
@@ -559,6 +565,7 @@ function ExcursionManager:BuildActiveExcursionSteps(processedGuide, startStep, s
     if not exc or #roots == 0 then
         return nil, nil
     end
+    if exc.suspended then return nil, nil end
 
     local guideKey = processedGuide.key or ((processedGuide.group or "") .. "|" .. (processedGuide.name or ""))
     if exc.anchorGuideKey and exc.anchorGuideKey ~= guideKey then
@@ -575,7 +582,12 @@ function ExcursionManager:BuildActiveExcursionSteps(processedGuide, startStep, s
             end
         end
     end
-    anchorSlot = anchorSlot or math.max(1, math.min(exc.anchorFallbackIdx or startStep or 1, #processedGuide.steps))
+    anchorSlot = addon.Reliability:ResolveAnchor(addon.Reliability:ActionAnchor(exc), processedGuide)
+    if not anchorSlot then
+        exc.suspended = true
+        addon.Reliability.notice = "Excursion paused: its original step changed. Resume to review or Discard."
+        return nil, nil
+    end
     -- Never split a `#completewith next` step pair when splicing an Excursion!
     while anchorSlot > 1 and processedGuide.steps[anchorSlot - 1] and processedGuide.steps[anchorSlot - 1].completewith == "next" do
         anchorSlot = anchorSlot - 1
@@ -586,6 +598,7 @@ function ExcursionManager:BuildActiveExcursionSteps(processedGuide, startStep, s
     local allChainIds = {}
     local seenQuest = {}
     local synthSteps = {}
+    local usedIds, actionTasks = {}, {}
     local cursorLoc = returnLoc
     local lastFinisherLoc = nil
 
@@ -606,14 +619,17 @@ function ExcursionManager:BuildActiveExcursionSteps(processedGuide, startStep, s
                 if not seenQuest[qid] then
                     seenQuest[qid] = true
                     tinsert(allChainIds, qid)
-                    local tasks = addon.ChainResolver:BuildQuestStageTasks(qid, cursorLoc, {}, 9999, true)
+                    local tasks, taskError = addon.ChainResolver:BuildQuestStageTasks(qid, cursorLoc, {}, 9999, true)
+                    if not tasks then return addon.Reliability:ActionFailure(qid, taskError, "excursion") end
                     if tasks then
                         for _, t in ipairs(tasks) do
                             if t.loc then
                                 cursorLoc = t.loc
                                 lastFinisherLoc = t.loc
                             end
-                            local stList = addon.StepSynthesizer:SynthesizeStepsForTask(t, pseudoCandidate, processedGuide)
+                            actionTasks[#actionTasks+1] = t
+                            local stList, code = addon.Reliability:BuildActionStage(t, pseudoCandidate, processedGuide, usedIds)
+                            if not stList then return addon.Reliability:ActionFailure(qid, code, "excursion") end
                             for _, st in ipairs(stList) do
                                 st.rxpbqExcursion = true
                                 st.rxpbqExcursionRoot = rootId
@@ -630,9 +646,13 @@ function ExcursionManager:BuildActiveExcursionSteps(processedGuide, startStep, s
         end
     end
 
+    if not addon.Reliability:CheckActionLog(actionTasks) then
+        return addon.Reliability:ActionFailure(roots[1], "quest_log_full", "excursion")
+    end
     if #synthSteps == 0 or #activeRoots == 0 then
         -- Entire excursion (including all stacked chains) is finished! Auto-clear cleanly.
         char.activeExcursion = nil
+        addon.Reliability.pendingRestore = addon.Reliability:ActionAnchor(exc)
         return nil, nil
     end
 
@@ -660,8 +680,8 @@ function ExcursionManager:BuildActiveExcursionSteps(processedGuide, startStep, s
             if retDist >= 900 then
                 tinsert(retLines, ">>|cff88ccffTip: Use Hearthstone or Flight Master if bound closer to your guide spot|r")
             end
-            for _, line in ipairs(retLines) do
-                pcall(rxp.ParseLine, line, retStep, rxp.functions)
+            if not addon.StepSynthesizer:CompileLines(rxp, processedGuide, retLines, retStep) then
+                return addon.Reliability:ActionFailure(primaryRoot, "parser_failed", "excursion")
             end
             if #retStep.elements > 0 then
                 tinsert(synthSteps, retStep)

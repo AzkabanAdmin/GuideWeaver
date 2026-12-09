@@ -65,6 +65,7 @@ local function IsQuestCharacterCompatible(questId)
             if Adapter:IsQuestTurnedIn(exId) then
                 return false
             end
+
         end
     end
 
@@ -465,6 +466,11 @@ function DungeonPrep:EvaluateDungeon(dungeonId)
                 end
             end
 
+            local startAvailable, startReason = Adapter:GetQuestStartAvailability(qid)
+            if status == "READY" and not startAvailable then
+                status = "WAITING_ITEM"
+                readyCount = math_max(0, readyCount - 1)
+            end
             if status ~= "LOCKED" then
                 local isQueued = addon:IsDungeonQuestQueued(qid)
                 if isQueued and status == "NEEDS_CHAIN" then
@@ -498,6 +504,7 @@ function DungeonPrep:EvaluateDungeon(dungeonId)
                     questLevel = q.questLevel or d.minLevel,
                     requiredLevel = q.requiredLevel or 1,
                     status = status,
+                    startReason = startReason,
                     isQueued = isQueued,
                     isForced = (addon:GetQuestOverride(qid) == "force"),
                     prereqIds = prereqIds,

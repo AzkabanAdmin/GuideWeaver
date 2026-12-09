@@ -18,3 +18,4 @@ ignore:
   - scripts
   - tests
   - "Media/wow screenshots"
+  - "Dependent Addon Examples"

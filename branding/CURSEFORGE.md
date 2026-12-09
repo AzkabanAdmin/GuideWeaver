@@ -18,7 +18,11 @@ Stop guessing whether a quest chain is worth the detour:
 When you jump into a guide mid-stream, **GuideWeaver** reads your active chapter (plus `#next` lookahead) ahead of time:
 - Evaluates whether missing pickups, recursive prerequisites, `#optional` cross-guide turn-ins, and breadcrumbs are **worth your time** (XP + end-of-chain Rare/Epic/Upgrade rewards vs. travel detour).
 - Dynamically weaves `Accept` -> `Complete` -> `Turn In` steps right onto the hubs and mob camps your guide **already visits**, merging co-located town errands into a single clean **Woven Hub Step**.
-- Organizes your sidecar into scannable sections (**Class & Excursions**, **Needs Your Call**, **Woven Into Route**, and a collapsed **Other / Skipped** toggle) with plain-English zone and reward tags.
+- Organizes your sidecar into scannable sections (**Class & Excursions**, **Needs Your Call**, **Woven Into Route**, collapsed **Optional Detours** and **Ignored / Not added** sections) with plain-English zone and reward tags.
+
+- **Automatic Rechecks**: Updates as login data becomes ready, after quest and guide progress changes, and while traveling. You can refresh manually, but routine updates do not require it.
+- **Review / Ignore / Restore**: Read why a quest appears, ignore it for your character, or restore it later. Optional detours stay separate from current-guide blockers. Missing quest-start items are held until the item is in your bags.
+- **Completed Hand-ins**: Recovers nearby or on-route completed quests still in your log before leaving an area, without duplicating existing guide turn-ins.
 
 ### 3. Simultaneous Class Quest Excursions (`Go Now`, `+Stack` & `Weave`)
 Unlocking multiple Class Quests around the same bracket (like Druid *Cure Poison* + *Aquatic Form*, Shaman Totems, Warlock Pets, or Warrior Stances)?
@@ -36,8 +40,8 @@ Running Deadmines, Hall of Thanes, Wailing Caverns, Scarlet Monastery, Zul'Farra
 ### 5. Outleveled a Guide? Move On Cleanly (`Chapter Bridge`)
 Hit Level 28 while your guide is still on `25-27`? Open the **Bridge** tab (`/gw bridge`):
 - **Finds Your Ideal Chapter**: Walks ahead across `#next` chapters to match your current level.
-- **Cleans Out Your Quest Log**: Separates incomplete dead-end filler quests (**1-Click Drop All**) from quests you actually need.
-- **Wraps Up Only What Matters**: Builds a short **Interim Bridge Route** that turns in `100%`-complete quests in your log, grabs any missed **Flight Paths (`.fp`)**, and finishes **prerequisites required by the next chapter** before advancing automatically.
+- **Keeps Your Choices Intact**: Other quests stay in your log. Individual cleanup is available for review; the bridge never automatically abandons quests.
+- **Wraps Up Only What Matters**: Prepares required next-chapter quests and nearby completed hand-ins before advancing. Unfinished bonus work, distant hand-ins and flight-path chores require opt-in through **Optional Extras**.
 
 ---
 
@@ -45,7 +49,7 @@ Hit Level 28 while your guide is still on `25-27`? Open the **Bridge** tab (`/gw
 
 - **Sidecar Design**: Leaves `RXPGuides` and `Questie` files untouched, with fault-isolated hooks (`xpcall`). Compatibility can still change when upstream addons update.
 - **Ultra-Minimal Footprint**: Tucks a tiny corner tab onto your RXP Guide Window that pops out a slim native side drawer (zero AceGUI bloat) only when clicked.
-- **1-Click Stock Preview**: `Alt-Click` the corner tab (or click **Stock**) anytime to compare your unmodified stock RXP guide vs. woven steps live.
+- **Clear Visibility Controls**: **Hide added steps / Show added steps** keeps RestedXP visible and remembers your unfinished woven position. Settings and Close have readable labels.
 - **Smart Route & Quest Log Guards**: Protects against `.hs` / `.fly` teleport-line illusions, cross-zone mountain walls, RNG world-drop grinds, and `20/25` Quest Log overflows.
 
 ---
@@ -65,7 +69,7 @@ Quest availability, custom quests, and rewards depend on your client's Questie d
 - `/gw` *(or `/guideweaver`)*: Toggle the slim **Pop-Out Side Drawer** (`Guide` | `Bridge` | `Dungeons`)
 - `/gw bridge`: Open **Outleveled Chapter Wrap-Up & Bridge**
 - `/gw dungeons`: Open **Dungeon Pre-Quest Ready Check**
-- `/gw stock`: Toggle **Stock Guide Preview**
+- `/gw stock`: Hide/show GuideWeaver additions
 - `/gw return`: Cancel an active Excursion or Chapter Bridge and return to your paused step
 - `/gw config`: Open **Settings** in AddOn Options
 

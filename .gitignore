@@ -9,6 +9,7 @@ Thumbs.db
 dist/
 *.zip
 Media/wow screenshots
+Dependent Addon Examples
 
 # Local scratch
 *.bak

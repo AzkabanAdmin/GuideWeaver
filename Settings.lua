@@ -84,6 +84,10 @@ function addon:GetOptionsTable()
                 inline = true,
                 name = "Quest Types & Breadcrumbs",
                 args = {
+                    recoverCompletedTurnins = {
+                        order = 0.5, type = "toggle", name = "Recover Completed Turn-ins",
+                        desc = "Weave completed quests still in your log when nearby or along your route (up to 400 estimated extra yards). Also include nearby departure turn-ins in Chapter Bridge.",
+                    },
                     includeOptionalTurnIns = {
                         order = 1,
                         type = "toggle",

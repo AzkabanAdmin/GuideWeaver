@@ -19,6 +19,20 @@ addon.RoutePlanner = RoutePlanner
 
 local INF = 1e12
 
+function RoutePlanner:TurninFitsDeparture(location, origin, destination)
+    if not location or not origin then return false end
+    local limit = tonumber(addon.db.profile.completedTurninMaxDetourYards) or 400
+    local first = addon.Adapter:TravelDistance(origin, location)
+    if first <= limit * 0.5 then return true end
+    -- Only infer a walking corridor within one known map. Cross-zone flights,
+    -- boats and unknown terrain must not create a fictitious cheap turn-in.
+    if not destination or origin.instance ~= destination.instance or origin.instance ~= location.instance
+        or origin.uiMapId ~= destination.uiMapId or origin.uiMapId ~= location.uiMapId then return false end
+    local baseline = addon.Adapter:TravelDistance(origin, destination)
+    local extra = first + addon.Adapter:TravelDistance(location, destination) - baseline
+    return extra <= limit
+end
+
 local HEARTH_TAGS = {
     hs = true,
     hsNoItem = true,
@@ -266,6 +280,11 @@ function RoutePlanner:CommitQuestLogLoad(candidate, logProfile)
 
     for _, t in ipairs(candidate.tasks or {}) do
         local qid = t.questId
+        if qid and addon.Adapter:IsOnQuest(qid) and t.stage == "turnin" then
+            for slot = (t.assignedSlot or logProfile.startStep) + 1, nSteps+1 do
+                logProfile.loadAtSlot[slot] = math_max(0, (logProfile.loadAtSlot[slot] or logProfile.baseCount)-1)
+            end
+        end
         if qid and not addon.Adapter:IsOnQuest(qid) then
             spans[qid] = spans[qid] or {}
             if t.stage == "accept" then
@@ -418,6 +437,7 @@ local function ComputeGroupSlotDetour(tasks, p, k, anchorBefore, anchorAfter, bo
 end
 
 function RoutePlanner:PlanChain(candidate, guide, startStep, stepCoords, logProfile)
+    candidate.routeBlocked, candidate.questLogBlocked = nil, nil
     local tasks = candidate.tasks or {}
     local m = #tasks
     if m == 0 then
@@ -430,7 +450,7 @@ function RoutePlanner:PlanChain(candidate, guide, startStep, stepCoords, logProf
     local nSteps = (guide and guide.steps and #guide.steps) or 1
     startStep = math_max(1, math_min(startStep or 1, nSteps))
 
-    local maxSlot = candidate.isLookahead and (nSteps + 1) or math_min(candidate.deadlineStep or nSteps, nSteps)
+    local maxSlot = (candidate.isLookahead or candidate.allowAfterLast) and (nSteps + 1) or math_min(candidate.deadlineStep or nSteps, nSteps)
     maxSlot = math_max(startStep, maxSlot)
 
     local slots = {}
@@ -440,13 +460,15 @@ function RoutePlanner:PlanChain(candidate, guide, startStep, stepCoords, logProf
         end
     end
     if #slots == 0 then
-        slots[1] = startStep
+        candidate.routeBlocked, candidate.detourYards = true, 25000
+        return candidate
     end
 
     local numSlots = #slots
     local profile = addon.db and addon.db.profile or addon.DEFAULTS.profile
     local enforceLogCap = logProfile and (profile.protectQuestLogCap ~= false)
     local allowedCap = logProfile and math_max(1, logProfile.maxSlots - (tonumber(profile.questLogReserve) or 1)) or 99
+    local playerOrigin = addon.Adapter:GetPlayerRoutePosition()
 
     local function runDP(penalizeFullLogSlots)
         local dp = {}
@@ -468,7 +490,11 @@ function RoutePlanner:PlanChain(candidate, guide, startStep, stepCoords, logProf
             local rawAfter = (steps and s <= nSteps and steps[s]) and self:ExtractLocationFromElements(steps[s].elements) or nil
             local anchorBefore = rawBefore or ((s > 1) and stepCoords[s - 1] or stepCoords[s])
             local anchorAfter = rawAfter or ((s <= nSteps) and stepCoords[s] or stepCoords[nSteps])
+            -- The first available slot begins at the player, not at the guide's
+            -- destination. This also permits recovery before a chapter's step 1.
+            if s == startStep and playerOrigin then anchorBefore = playerOrigin end
             local boundaryKind = GetSlotBoundaryKind(guide, s, anchorBefore, anchorAfter)
+            if s == startStep and playerOrigin and not ClassifyStepTravelMode(steps[s]) then boundaryKind = "walk" end
             -- Prefer placing hub tasks right AFTER `.fp` (Flight Path) or `.home` (Hearth bind) on coordinate ties!
             local beforeHubSetupPenalty = (steps and s <= nSteps and StepHasHubSetupTag(steps[s])) and 0.25 or 0
 
@@ -491,7 +517,7 @@ function RoutePlanner:PlanChain(candidate, guide, startStep, stepCoords, logProf
                         end
                     end
 
-                    if s <= maxAllowedForSlice or si == 1 then
+                    if s <= maxAllowedForSlice then
                         -- Check if accepting at `s` immediately overflows Quest Log at slot `s`
                         local logOverflowAtSlot = false
                         if penalizeFullLogSlots and enforceLogCap then
@@ -535,6 +561,7 @@ function RoutePlanner:PlanChain(candidate, guide, startStep, stepCoords, logProf
 
     local finalCost = dp[m][numSlots]
     if finalCost >= INF then
+        candidate.routeBlocked = true
         for _, t in ipairs(tasks) do
             t.assignedSlot = slots[1]
         end

@@ -41,6 +41,13 @@ function PayoffAnalyzer:ResetCache()
     self.payoffCache = {}
 end
 
+function PayoffAnalyzer:ResetIndex()
+    if self.indexTicker then self.indexTicker:Cancel() end
+    self.indexTicker = nil
+    self.indexReady, self.indexStarted = false, false
+    self.unlocksByQuest, self.rewardsByQuest, self.payoffCache = {}, {}, {}
+end
+
 -- Builds reverse prerequisite (`unlocksByQuest`) and quest item reward (`rewardsByQuest`)
 -- lookup tables. Runs synchronously in <1ms on small DBs and incrementally via coroutine
 -- slices on full 25k-item live DBs so login never stutters.
@@ -78,9 +85,8 @@ function PayoffAnalyzer:EnsureReverseIndex()
         end
     end
 
-    if not questIds and not itemIds then
-        self.indexReady = true
-        return true
+    if (not questIds or #questIds == 0) and (not itemIds or #itemIds == 0) then
+        return false -- Modules can exist before Questie has populated its tables.
     end
 
     self.indexStarted = true
@@ -151,7 +157,7 @@ function PayoffAnalyzer:EnsureReverseIndex()
     local iLen = itemIds and #itemIds or 0
     local BATCH = 2000
 
-    _G.C_Timer.NewTicker(0.03, function(ticker)
+    self.indexTicker = _G.C_Timer.NewTicker(0.03, function(ticker)
         if qCursor <= qLen then
             indexQuestSlice(qCursor, qCursor + BATCH - 1)
             qCursor = qCursor + BATCH
@@ -164,11 +170,7 @@ function PayoffAnalyzer:EnsureReverseIndex()
             self:ResetCache()
             addon:Debug("PayoffAnalyzer reverse index ready (%d quests, %d items).", qLen, iLen)
             -- Refresh active guide & any open inspector once reverse item/chain index completes
-            if addon.lastReport and ((addon.lastReport.skippedCount or 0) > 0 or (addon.lastReport.importantSkipCount or 0) > 0) then
-                addon:RequestGuideReload()
-            elseif addon.RefreshUI then
-                addon:SafeCall("RefreshUI", addon.RefreshUI, addon)
-            end
+            addon:RequestAutomaticScan("Quest index ready")
             if addon.chainLootFrame and addon.chainLootFrame:IsShown() and addon.RefreshChainLootWindow then
                 addon:SafeCall("RefreshChainLootWindow", addon.RefreshChainLootWindow, addon)
             end

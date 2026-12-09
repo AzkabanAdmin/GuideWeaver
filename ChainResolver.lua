@@ -167,6 +167,8 @@ function ChainResolver:BuildQuestStageTasks(questId, refPoint, currentSchedule, 
     if not isOnQuest then
         local alreadyAcceptedInWindow = sched and sched.firstAccept and sched.firstAccept <= deadlineStep
         if not alreadyAcceptedInWindow then
+            local available, reason = Adapter:GetQuestStartAvailability(questId)
+            if not available then return nil, reason end
             starterLoc = Adapter:ResolveStarterInfo(questId, refPoint)
             -- Even if Questie lacks starter coords, RXP authored steps might have them
             local authored = addon.GuideStepIndex and addon.GuideStepIndex:GetAuthoredStages(questId, self.activeGroup)
@@ -189,6 +191,11 @@ function ChainResolver:BuildQuestStageTasks(questId, refPoint, currentSchedule, 
             local objInfos = Adapter:ResolveObjectivesInfo(questId, prevLoc)
             local authored = addon.GuideStepIndex and addon.GuideStepIndex:GetAuthoredStages(questId, self.activeGroup)
             if #objInfos > 0 then
+                for _, objective in ipairs(objInfos) do
+                    if not objective.loc and not (authored and authored.complete and #authored.complete > 0) then
+                        return nil, "no_objective_location"
+                    end
+                end
                 -- Group objectives that share the exact same coordinates into a single complete task,
                 -- or emit ordered objective tasks
                 local primaryLoc = objInfos[1].loc
@@ -216,6 +223,8 @@ function ChainResolver:BuildQuestStageTasks(questId, refPoint, currentSchedule, 
                     objectives = {},
                     loc = prevLoc,
                 })
+            elseif q.objectives and next(q.objectives) then
+                return nil, "no_objective_location"
             end
         end
     end
@@ -283,14 +292,15 @@ function ChainResolver:ResolvePrereqList(questId, deadlineStep, currentSchedule,
 
         if not alreadyFulfilled then
             local bestBranch = nil
+            local branchFailures = {}
             local bestScore = 1e12
 
             for _, pid in ipairs(q.preQuestSingle) do
-                local eligible = Adapter:IsQuestIntrinsicallyEligible(pid)
+                local eligible, eligibilityReason = Adapter:IsQuestIntrinsicallyEligible(pid)
                 if eligible then
                     local subVisit = {}
                     for k, v in pairs(visited) do subVisit[k] = v end
-                    local subList = self:ResolvePrereqList(pid, deadlineStep, currentSchedule, refPoint, maxDepth, subVisit, depth + 1)
+                    local subList, subError = self:ResolvePrereqList(pid, deadlineStep, currentSchedule, refPoint, maxDepth, subVisit, depth + 1)
                     if subList then
                         tinsert(subList, pid)
                         -- Prefer shorter prerequisite chain and closer starter NPC (terrain-aware)
@@ -303,13 +313,17 @@ function ChainResolver:ResolvePrereqList(questId, deadlineStep, currentSchedule,
                             bestScore = branchCost
                             bestBranch = subList
                         end
+                    else
+                        branchFailures[#branchFailures+1] = {questId=pid, reasonCode=subError}
                     end
+                else
+                    branchFailures[#branchFailures+1] = {questId=pid, reasonCode=eligibilityReason}
                 end
             end
 
             if not bestBranch then
                 visited[questId] = nil
-                return nil, "unfulfillable_preQuestSingle"
+                return nil, "unfulfillable_preQuestSingle", branchFailures
             end
             appendUnique(bestBranch)
         end
@@ -373,6 +387,7 @@ function ChainResolver:AnalyzeGuide(guide, startStep, stepCoords)
     local Adapter = addon.Adapter
     local profile = addon.db and addon.db.profile or addon.DEFAULTS.profile
     self.activeGroup = guide and guide.group
+    local issues, covered = {}, {}
 
     local currentSchedule = self:BuildGuideQuestSchedule(guide, startStep, false, 0)
     local allScheduledIds = {}
@@ -466,17 +481,19 @@ function ChainResolver:AnalyzeGuide(guide, startStep, stepCoords)
     end
 
     local candidates = {}
-    local globallyPlannedQuests = {} -- Prevent injecting the same prerequisite twice for two follow-ups
-
+    local routeOrigin = Adapter:GetPlayerRoutePosition()
     for _, entry in ipairs(orderedTargets) do
         local qid = entry.questId
-        if not Adapter:IsQuestTurnedIn(qid) and not globallyPlannedQuests[qid] then
+        if not Adapter:IsQuestTurnedIn(qid) then
             local qData = Adapter:GetQuestData(qid)
             local eligible = qData and (Adapter:IsOnQuest(qid) or Adapter:IsQuestIntrinsicallyEligible(qid))
 
+            if not qData then
+                issues[#issues+1] = addon.Reliability:Issue(entry, "unknown_quest", "quest_data", qid)
+            end
             if qData and eligible and not qData.isRepeatable then
                 local deadlineStep = entry.isLookahead and #guide.steps or (entry.firstAccept or entry.firstComplete or entry.firstTurnin or #guide.steps)
-                local refPoint = (stepCoords and stepCoords[deadlineStep]) or (stepCoords and stepCoords[startStep]) or nil
+                local refPoint = routeOrigin or (stepCoords and stepCoords[startStep]) or (stepCoords and stepCoords[deadlineStep]) or nil
 
                 -- Skip optional cross-guide turn-ins if the user turned off `includeOptionalTurnIns`
                 local skipOptional = entry.isOptionalTurnin
@@ -498,12 +515,14 @@ function ChainResolver:AnalyzeGuide(guide, startStep, stepCoords)
                     end
 
                     local prereqFailed = false
+                    local missingPrereqIds = {}
+                    local blocksGuide = not entry.isOptionalTurnin and not entry.isDungeonPrep and not entry.isClassChainQueue
                     -- 1. Resolve missing prerequisites if player is not already on `qid`
                     if not Adapter:IsOnQuest(qid) then
                         local effectiveDepth = (entry.isDungeonPrep or entry.isClassChainQueue)
                             and math.max(16, tonumber(profile.maxChainDepth) or 5)
                             or (tonumber(profile.maxChainDepth) or 5)
-                        local prereqs, err = self:ResolvePrereqList(
+                        local prereqs, err, detail = self:ResolvePrereqList(
                             qid,
                             deadlineStep,
                             entry.isLookahead and {} or currentSchedule,
@@ -518,11 +537,14 @@ function ChainResolver:AnalyzeGuide(guide, startStep, stepCoords)
                         end
                         if not prereqs then
                             prereqFailed = true
+                            local issue = addon.Reliability:Issue(entry, err, "prerequisite_resolution", nil, detail)
+                            issue.blocksGuide = blocksGuide
+                            issues[#issues+1] = issue
                             addon:Debug("Skipping %d (%s): prereq unfulfillable (%s)", qid, qData.name, tostring(err))
                         else
                             for _, pid in ipairs(prereqs) do
-                                if not globallyPlannedQuests[pid] then
-                                    local pTasks = self:BuildQuestStageTasks(
+                                do -- Reservation/deduplication happens only after successful injection.
+                                    local pTasks, taskError = self:BuildQuestStageTasks(
                                         pid,
                                         refPoint,
                                         entry.isLookahead and {} or currentSchedule,
@@ -531,10 +553,14 @@ function ChainResolver:AnalyzeGuide(guide, startStep, stepCoords)
                                     )
                                     if not pTasks then
                                         prereqFailed = true
+                                        local issue = addon.Reliability:Issue(entry, taskError, "prerequisite_tasks", pid)
+                                        issue.blocksGuide = blocksGuide
+                                        issues[#issues+1] = issue
                                         break
                                     end
                                     if #pTasks > 0 then
                                         tinsert(chainQuestIds, pid)
+                                        tinsert(missingPrereqIds, pid)
                                         addRewardQuest(pid)
                                         for _, t in ipairs(pTasks) do
                                             tinsert(tasks, t)
@@ -565,7 +591,7 @@ function ChainResolver:AnalyzeGuide(guide, startStep, stepCoords)
 
                         if needSelfStages then
                             local selfDeadline = entry.isLookahead and #guide.steps or (entry.firstComplete or entry.firstTurnin or #guide.steps)
-                            local selfTasks = self:BuildQuestStageTasks(
+                            local selfTasks, selfError = self:BuildQuestStageTasks(
                                 qid,
                                 refPoint,
                                 (entry.isLookahead and not entry.isClassChainQueue) and {} or currentSchedule,
@@ -580,10 +606,15 @@ function ChainResolver:AnalyzeGuide(guide, startStep, stepCoords)
                                 end
                             elseif not selfTasks then
                                 prereqFailed = true
+                                issues[#issues+1] = addon.Reliability:Issue(entry, selfError, "target_tasks", qid)
                             end
                         end
                     end
 
+                    if not prereqFailed and #tasks == 0 then
+                        covered[#covered+1] = {targetQuestId=qid, targetQuestName=qData.name,
+                            reasonCode="already_covered", decision="COVERED", reason="Already completed or scheduled before its deadline"}
+                    end
                     if not prereqFailed and #tasks > 0 then
                         addRewardQuest(qid)
                         for _, downId in ipairs(CollectDownstreamUnlockedQuests(qid, allScheduledIds, Adapter)) do
@@ -604,16 +635,18 @@ function ChainResolver:AnalyzeGuide(guide, startStep, stepCoords)
                             end
                         end
 
-                        for _, cid in ipairs(chainQuestIds) do
-                            globallyPlannedQuests[cid] = true
-                        end
-
                         tinsert(candidates, {
                             targetQuestId = qid,
                             targetQuestName = qData.name,
                             chainQuestIds = chainQuestIds,
                             rewardQuestIds = rewardQuestIds,
                             tasks = tasks,
+                            guideName = entry.guideName or guide.displayname or guide.name,
+                            blocksGuide = blocksGuide and (#missingPrereqIds > 0 or not entry.firstAccept),
+                            missingPrereqIds = missingPrereqIds,
+                            neededBy = blocksGuide and {{questId=qid, name=qData.name,
+                                guideName=entry.guideName or guide.displayname or guide.name,
+                                step=entry.firstAccept or entry.firstComplete or entry.firstTurnin or entry.firstStep}} or {},
                             deadlineStep = deadlineStep,
                             isOptionalTurnin = entry.isOptionalTurnin or false,
                             isBreadcrumb = false,
@@ -637,8 +670,7 @@ function ChainResolver:AnalyzeGuide(guide, startStep, stepCoords)
                         and type(qData.breadcrumbs) == "table"
                     then
                         for _, bcId in ipairs(qData.breadcrumbs) do
-                            if not globallyPlannedQuests[bcId]
-                                and not currentSchedule[bcId]
+                            if not currentSchedule[bcId]
                                 and not Adapter:IsQuestTurnedIn(bcId)
                                 and not Adapter:IsOnQuest(bcId)
                                 and Adapter:IsQuestIntrinsicallyEligible(bcId)
@@ -646,7 +678,6 @@ function ChainResolver:AnalyzeGuide(guide, startStep, stepCoords)
                                 local bcData = Adapter:GetQuestData(bcId)
                                 local bcTasks = bcData and self:BuildQuestStageTasks(bcId, refPoint, currentSchedule, entry.firstAccept, true)
                                 if bcTasks and #bcTasks > 0 then
-                                    globallyPlannedQuests[bcId] = true
                                     tinsert(candidates, {
                                         targetQuestId = bcId,
                                         targetQuestName = bcData.name,
@@ -673,5 +704,24 @@ function ChainResolver:AnalyzeGuide(guide, startStep, stepCoords)
         end
     end
 
-    return candidates
+    if profile.recoverCompletedTurnins ~= false then
+        for _, qid in ipairs(Adapter:GetActiveQuestIds()) do
+            local entry = currentSchedule[qid]
+            if Adapter:IsOnQuest(qid) and Adapter:IsQuestComplete(qid) and not Adapter:IsQuestTurnedIn(qid)
+                and not (entry and entry.firstTurnin) then
+                local q = Adapter:GetQuestData(qid)
+                local location = Adapter:ResolveFinisherInfo(qid, routeOrigin or (stepCoords and stepCoords[startStep]))
+                if q and location then
+                    table.insert(candidates, 1, {targetQuestId=qid, targetQuestName=q.name, chainQuestIds={qid}, rewardQuestIds={qid},
+                        tasks={{questId=qid,questName=q.name,stage="turnin",loc=location}},
+                        deadlineStep=#guide.steps+1, allowAfterLast=true, isCompletedTurnin=true, blocksGuide=false,
+                        guideName=guide.displayname or guide.name})
+                elseif q then
+                    issues[#issues+1] = addon.Reliability:Issue({questId=qid,targetQuestName=q.name}, "no_finisher_location", "completed_turnin", qid)
+                end
+            end
+        end
+    end
+    self.lastIssues, self.lastCovered = issues, covered
+    return candidates, issues
 end

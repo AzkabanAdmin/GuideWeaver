@@ -630,6 +630,7 @@ _G.LibStub = setmetatable({
 --------------------------------------------------------------------------------
 local addonFiles = {
     "Core.lua",
+    "Reliability.lua",
     "Settings.lua",
     "GuideStepIndex.lua",
     "PayoffAnalyzer.lua",
@@ -1241,7 +1242,7 @@ RunTest("Power-Spike Excursion (`Go Now ↩`) chains multi-part Class Quest + Op
     assert(mockRxp.currentGuide.steps[lastSetStepArg].stepId == 103, "Expected RXP SetStep restored directly onto anchor stepId 103")
 end)
 
-RunTest("Quiet Mid-Session Auto-Sync reloads ONLY on tracked quests and ignores unrelated quests", function()
+RunTest("Mid-session auto-sync discovers untracked quest changes as well as tracked prerequisites", function()
     mockRxp.currentGuideSource = testGuide
     mockRxp.currentGuide = mockRxp.ProcessGuideTable(testGuide)
 
@@ -1255,11 +1256,11 @@ RunTest("Quiet Mid-Session Auto-Sync reloads ONLY on tracked quests and ignores 
     assert(registeredEvents["QUEST_ACCEPTED"], "Expected QUEST_ACCEPTED listener registered")
     -- Unrelated quest #99999 -> must NOT reload!
     registeredEvents["QUEST_ACCEPTED"]("QUEST_ACCEPTED", 1, 99999)
-    assert(reloadCount == 0, "Unrelated quest accept must NOT trigger guide reload")
+    assert(reloadCount == 1, "An untracked quest can unlock a missing prerequisite and must trigger analysis")
 
     -- Tracked prerequisite quest #1001 -> MUST reload cleanly!
     registeredEvents["QUEST_ACCEPTED"]("QUEST_ACCEPTED", 1, 1001)
-    assert(reloadCount == 1, "Tracked quest 1001 accept must trigger silent guide refresh")
+    assert(reloadCount == 2, "Tracked quest 1001 accept must trigger silent guide refresh")
 
     mockRxp.ReloadGuide = origReload
 end)
@@ -1482,7 +1483,7 @@ RunTest("ChapterBridge detects Lv28 outleveling `25-27` guide, skips `27-28` to 
             if st.rxpbq.stage == "bridge_next" then sawNextStep = true end
         end
     end
-    assert(sawAbandonStep and sawFpStep and sawNextStep, "Expected Interim Bridge guide to contain .abandon, .fp, and .next transition steps")
+    assert(not sawAbandonStep and not sawFpStep and sawNextStep, "Default bridge must only prepare required quests and advance; cleanup and flight paths are optional")
 
     BQ:ToggleInspector(true, "bridge")
     assert(BQ.activeDrawerTab == "bridge", "Expected Bridge tab rendered in drawer")
@@ -1822,4 +1823,17 @@ RunTest("10-step outdoor-zone-tagged dungeon chain (`#92753 Destruction in Deadm
     BQ.DungeonPrep:ResetCache()
 end)
 
+assert(loadfile("tests/reliability_tests.lua"))()({
+    BQ=BQ, RunTest=RunTest, rxp=mockRxp, MakeStep=MakeStep, quests=MOCK_QUESTS,
+    active=activeQuests, completed=completedQuests, events=registeredEvents,
+})
+assert(loadfile("tests/feedback_tests.lua"))()({
+    BQ=BQ, RunTest=RunTest, rxp=mockRxp, MakeStep=MakeStep, quests=MOCK_QUESTS,
+    items=MOCK_ITEMS, npcs=MOCK_NPCS, bags=bagItemCounts, active=activeQuests,
+    completed=completedQuests, complete=completeObjectives, events=registeredEvents,
+})
+assert(loadfile("tests/ux_tests.lua"))()({
+    BQ=BQ, RunTest=RunTest, rxp=mockRxp, MakeStep=MakeStep, quests=MOCK_QUESTS,
+    active=activeQuests, complete=completeObjectives, events=registeredEvents,
+})
 print(string.format("\nALL %d TEST SUITES PASSED SUCCESSFULLY!", passed))

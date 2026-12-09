@@ -38,6 +38,12 @@ local function ResolveActiveStepIndex(rxp, guide)
     if not ok then
         return 1
     end
+    local char = addon.charDb and addon.charDb.char
+    local progress = char and char.weaveProgress and char.weaveProgress[addon.Reliability:GuideKey(guide)]
+    if progress and savedStepId == progress.stepId then
+        local index = addon.Reliability:ResolveAnchor(progress.anchor, guide)
+        if index then return index end
+    end
     if savedStepId and type(guide.steps) == "table" then
         for idx, step in ipairs(guide.steps) do
             if step.stepId == savedStepId then
@@ -106,11 +112,47 @@ function addon:ApproveAllPromptCandidates()
     end
 end
 
+function Injector:StageCandidate(cand, guide, startStep, usedIds)
+    if cand.routeBlocked or cand.questLogBlocked then
+        return nil, cand.routeBlocked and "no_safe_slot" or "quest_log_full"
+    end
+    local staged, ids, previousSlot = {}, {}, startStep
+    for _, task in ipairs(cand.tasks or {}) do
+        local slot = task.assignedSlot
+        if not slot or slot < previousSlot or slot > (task.maxStep or cand.deadlineStep or #guide.steps+1)
+            or slot < startStep or slot > #guide.steps+1
+            or (slot > 1 and guide.steps[slot-1] and guide.steps[slot-1].completewith == "next") then
+            return nil, "no_safe_slot", task.questId
+        end
+        local ok, steps, code = addon:SafeCall("SynthesizeQuestStage", addon.StepSynthesizer.SynthesizeStepsForTask,
+            addon.StepSynthesizer, task, cand, guide)
+        if not ok then return nil, "parser_failed", task.questId end
+        local valid, validationCode = addon.StepSynthesizer:ValidateTaskSteps(task, steps)
+        if not valid then return nil, code or validationCode, task.questId end
+        for _, step in ipairs(steps) do
+            if not step.stepId or ids[step.stepId] or (usedIds and usedIds[step.stepId]) then
+                return nil, "duplicate_step_id", task.questId
+            end
+            ids[step.stepId] = true
+            staged[#staged+1] = {slot=slot, step=step}
+        end
+        previousSlot = slot
+    end
+    if #staged == 0 then return nil, "synthesis_failed" end
+    local steps = {}
+    for _, item in ipairs(staged) do steps[#steps+1] = item.step end
+    local fallback = addon.Reliability:CaptureAnchor(guide, math.min(cand.deadlineStep or startStep, #guide.steps))
+    if not addon.Reliability:CheckLegacyProgress(steps, guide, fallback) then return nil, "legacy_progress_ambiguous", cand.targetQuestId end
+    return staged
+end
+
 function Injector:ProcessRuntimeGuide(processedGuide)
     if not processedGuide or processedGuide.empty or type(processedGuide.steps) ~= "table" or #processedGuide.steps == 0 then
         return processedGuide
     end
 
+    local R = addon.Reliability
+    R:ObserveGuide(processedGuide)
     local profile = addon.db and addon.db.profile or addon.DEFAULTS.profile
     if not profile.enabled then
         addon.lastReport = {
@@ -140,6 +182,18 @@ function Injector:ProcessRuntimeGuide(processedGuide)
 
     local rxp = addon.Adapter.rxp
     local startStep = ResolveActiveStepIndex(rxp, processedGuide)
+    local nativeStartId = processedGuide.steps[startStep] and processedGuide.steps[startStep].stepId
+    local _, savedProgressId = rxp.GetGuideProgress(processedGuide)
+    local savedWasSynthetic = false
+    if savedProgressId then
+        local matchesOriginal = false
+        for _, step in ipairs(processedGuide.steps) do if step.stepId == savedProgressId then matchesOriginal = true end end
+        savedWasSynthetic = not matchesOriginal
+    end
+    local firstRecoveryId
+    -- A mid-guide jump into the second half of a protected pair must recover
+    -- before the pair, rather than splitting it or silently dropping recovery.
+    while startStep > 1 and processedGuide.steps[startStep-1].completewith == "next" do startStep = startStep - 1 end
     local stepCoords = addon.RoutePlanner:BuildStepCoordinateMap(processedGuide)
     local logProfile = addon.RoutePlanner:BuildQuestLogProfile(processedGuide, startStep)
     local isStockPreview = addon.previewStockMode and true or false
@@ -174,13 +228,10 @@ function Injector:ProcessRuntimeGuide(processedGuide)
             }
             if addon.ChapterBridge.jumpToBridgeStart and firstBridgeIdx and type(rxp.SetStep) == "function" then
                 addon.ChapterBridge.jumpToBridgeStart = nil
-                local jumpIdx = firstBridgeIdx
-                if _G.C_Timer and _G.C_Timer.After then
-                    _G.C_Timer.After(0.02, function() pcall(rxp.SetStep, jumpIdx) end)
-                else
-                    pcall(rxp.SetStep, jumpIdx)
-                end
+                R:ScheduleJump(processedGuide, firstBridgeIdx)
             end
+            R:RestoreWovenProgress(processedGuide)
+            R:ApplyPendingRestore(processedGuide)
             if addon.RefreshUI then
                 addon:SafeCall("RefreshUI", addon.RefreshUI, addon)
             end
@@ -215,7 +266,11 @@ function Injector:ProcessRuntimeGuide(processedGuide)
         end
     end
 
-    local candidates = addon.ChainResolver:AnalyzeGuide(processedGuide, startStep, stepCoords)
+    local candidates, issues = addon.ChainResolver:AnalyzeGuide(processedGuide, startStep, stepCoords)
+    issues = issues or {}
+    for _, issue in ipairs(R.actionIssues or {}) do issues[#issues+1] = issue end
+    local committedStages, usedStepIds = {}, {}
+    for _, st in ipairs(processedGuide.steps) do if st.stepId then usedStepIds[st.stepId] = true end end
     local injectedCount = 0
     local injectedStepCount = 0
     local previewHeldCount = 0
@@ -224,10 +279,25 @@ function Injector:ProcessRuntimeGuide(processedGuide)
     local skippedCount = 0
 
     for _, cand in ipairs(candidates) do
+        local remaining, sharedOwners = {}, {}
+        for _, task in ipairs(cand.tasks or {}) do
+            local key = task.questId .. ":" .. task.stage
+            local committed = committedStages[key]
+            if committed and committed.slot <= (task.maxStep or cand.deadlineStep or #processedGuide.steps + 1) then
+                sharedOwners[committed.owner] = true
+            else
+                remaining[#remaining+1] = task
+            end
+        end
+        cand.tasks = remaining
+        cand.sharedOwners = sharedOwners
         if excursionQuestSet[cand.targetQuestId] then
             cand.decision = "FORCED"
             cand.inject = false
             cand.reason = "Active in current Excursion"
+        elseif #cand.tasks == 0 then
+            cand.decision, cand.inject, cand.sharedCovered = "INJECT", false, true
+            cand.reasonCode, cand.reason = "already_covered", "Covered by another validated woven chain"
         else
             addon.RoutePlanner:PlanChain(cand, processedGuide, startStep, stepCoords, logProfile)
             addon.WorthEvaluator:Evaluate(cand)
@@ -246,26 +316,28 @@ function Injector:ProcessRuntimeGuide(processedGuide)
                 cand.inject = false
                 previewHeldCount = previewHeldCount + 1
             else
-                local chainStepTotal = 0
-                local firstInsertedSlot = nil
-                for _, task in ipairs(cand.tasks) do
-                    local synthSteps = addon.StepSynthesizer:SynthesizeStepsForTask(task, cand, processedGuide)
-                    local slot = task.assignedSlot or startStep
-                    if #synthSteps > 0 then
+                local staged, code, failedQuest = self:StageCandidate(cand, processedGuide, startStep, usedStepIds)
+                if staged then
+                    cand.injectedSteps = #staged
+                    for _, item in ipairs(staged) do
+                        local slot, st = item.slot, item.step
                         slotInsertions[slot] = slotInsertions[slot] or {}
-                        for _, st in ipairs(synthSteps) do
-                            tinsert(slotInsertions[slot], st)
-                            chainStepTotal = chainStepTotal + 1
-                            injectedStepCount = injectedStepCount + 1
-                        end
-                        firstInsertedSlot = firstInsertedSlot or slot
+                        tinsert(slotInsertions[slot], st)
+                        usedStepIds[st.stepId] = true
+                        cand.firstSlot = cand.firstSlot or slot
+                        if (cand.blocksGuide or cand.isCompletedTurnin) and slot <= startStep and not firstRecoveryId then firstRecoveryId = st.stepId end
+                        injectedStepCount = injectedStepCount + 1
                     end
-                end
-                cand.injectedSteps = chainStepTotal
-                cand.firstSlot = firstInsertedSlot
-                if chainStepTotal > 0 then
+                    for _, task in ipairs(cand.tasks) do
+                        committedStages[task.questId .. ":" .. task.stage] = {slot=task.assignedSlot, owner=cand}
+                    end
                     injectedCount = injectedCount + 1
                     addon.RoutePlanner:CommitQuestLogLoad(cand, logProfile)
+                    cand.reasonCode = "woven"
+                else
+                    cand.inject, cand.decision, cand.injectedSteps = false, "UNRESOLVED", 0
+                    cand.reasonCode, cand.failureStage, cand.blockingQuestId = code or "synthesis_failed", "synthesis", failedQuest
+                    cand.reason = R:Reason(cand.reasonCode)
                 end
             end
         elseif cand.decision == "RECOMMENDED_SKIP" then
@@ -277,7 +349,24 @@ function Injector:ProcessRuntimeGuide(processedGuide)
         else
             skippedCount = skippedCount + 1
         end
+        if cand.decision == "UNRESOLVED" then
+            cand.failureStage = cand.failureStage or "route_planning"
+            issues[#issues+1] = cand
+        end
+        if cand.sharedCovered or (cand.injectedSteps and cand.injectedSteps > 0) then
+            for owner in pairs(sharedOwners) do
+                owner.neededBy = owner.neededBy or {}
+                for _, target in ipairs(cand.neededBy or {}) do
+                    local found = false
+                    for _, prior in ipairs(owner.neededBy) do if prior.questId == target.questId then found = true end end
+                    if not found then owner.neededBy[#owner.neededBy+1] = target end
+                end
+            end
+        end
+        cand.reasonCode = cand.reasonCode or cand.decision:lower()
+        cand.explanation = R:Describe(cand)
     end
+    for _, c in ipairs(candidates) do c.explanation = R:Describe(c) end
 
     -- Consolidate same-hub `accept`/`turnin` steps per slot and rebuild `processedGuide.steps`
     if injectedStepCount > 0 or excursionStepCount > 0 then
@@ -358,14 +447,7 @@ function Injector:ProcessRuntimeGuide(processedGuide)
         end
 
         if targetStepIndex and type(rxp.SetStep) == "function" then
-            local function doJump()
-                pcall(rxp.SetStep, targetStepIndex)
-            end
-            if _G.C_Timer and _G.C_Timer.After then
-                _G.C_Timer.After(0.02, doJump)
-            else
-                doJump()
-            end
+            R:ScheduleJump(processedGuide, targetStepIndex)
         end
     end
 
@@ -373,6 +455,8 @@ function Injector:ProcessRuntimeGuide(processedGuide)
         guideKey = guideKey,
         guideName = processedGuide.displayname or processedGuide.name,
         candidates = candidates,
+        issues = issues,
+        covered = addon.ChainResolver.lastCovered,
         injectedCount = injectedCount,
         injectedStepCount = injectedStepCount,
         excursionStepCount = excursionStepCount,
@@ -386,15 +470,23 @@ function Injector:ProcessRuntimeGuide(processedGuide)
         questLogPeak = logProfile and logProfile.peakLoad or 0,
         questLogMax = logProfile and logProfile.maxSlots or 20,
     }
+    -- RestedXP normally restores the original step ID after processing. On a
+    -- fresh chapter entry that would skip required insertions before step 1.
+    if firstRecoveryId and not savedWasSynthetic and not isStockPreview and not R.pendingRestore then
+        for index, st in ipairs(processedGuide.steps) do
+            if R:StepHasIdentity(st, firstRecoveryId) then R:ScheduleJump(processedGuide, index) break end
+            if st.stepId == nativeStartId then break end
+        end
+    end
+    R:RestoreWovenProgress(processedGuide)
+    R:ApplyPendingRestore(processedGuide)
 
-    -- One-line chat heads-up when an important chain is skipped due to distance (once per guide switch)
-    if importantSkipCount > 0 and profile.chatAlertImportantSkips ~= false and lastAlertedGuideKey ~= guideKey then
+    -- Notify only about visible current-route decisions, matching the drawer.
+    local attentionCount = addon.GetGuideCardGroups and #addon:GetGuideCardGroups(addon.lastReport).attention or importantSkipCount
+    if attentionCount > 0 and profile.chatAlertImportantSkips ~= false and lastAlertedGuideKey ~= guideKey then
         lastAlertedGuideKey = guideKey
-        addon:Notify("|cffffaa33Heads up:|r %d far prerequisite chain%s in |cffffd100%s|r %s recommended to skip, which also skips follow-up chains/rewards ahead. Click the GuideWeaver tab or type |cff00ccff/gw|r to inspect.",
-            importantSkipCount,
-            importantSkipCount == 1 and "" or "s",
-            tostring(processedGuide.displayname or processedGuide.name),
-            importantSkipCount == 1 and "is" or "are")
+        addon:Notify("%d current-route item(s) need review in %s. Open /gw for the reason and Review / Ignore controls.",
+            attentionCount, tostring(processedGuide.displayname or processedGuide.name))
     elseif profile.chatNotifications and (injectedCount > 0 or pendingCount > 0) then
         if pendingCount > 0 then
             addon:Notify("%d worthwhile prerequisite chain(s) ready to review (/gw).", pendingCount)
@@ -420,6 +512,7 @@ function addon:InstallInjectorHook()
     end
 
     local origProcessGuideTable = rxp.ProcessGuideTable
+    self.Reliability:InstallProgressHook()
     self.origProcessGuideTable = origProcessGuideTable
 
     rxp.ProcessGuideTable = function(guide)
@@ -435,62 +528,52 @@ function addon:InstallInjectorHook()
     end
 
     if self.RegisterEvent then
-        local function IsQuestTrackedBySidecar(questId)
-            questId = tonumber(questId)
-            if not questId or questId <= 0 then return false end
-            if self.ChapterBridge and self.ChapterBridge:GetActiveBridge() then
-                return true
-            end
-            if self.Adapter and self.Adapter:IsPlayerClassQuest(questId) then
-                return true
-            end
-            local exc = self.ExcursionManager and self.ExcursionManager:GetActiveExcursion()
-            if exc then
-                if self.ExcursionManager.IsChainInActiveExcursion and self.ExcursionManager:IsChainInActiveExcursion(questId) then
-                    return true
-                end
-                if exc.rootQuestId == questId then return true end
-                for _, cid in ipairs(exc.chainIds or {}) do
-                    if cid == questId then return true end
-                end
-            end
-            if self.IsClassQuestQueued and self:IsClassQuestQueued(questId) then
-                return true
-            end
-            if self:IsDungeonQuestQueued(questId) then
-                return true
-            end
-            local report = self.lastReport
-            if report and report.candidates then
-                for _, cand in ipairs(report.candidates) do
-                    if cand.targetQuestId == questId then return true end
-                    for _, cid in ipairs(cand.chainQuestIds or {}) do
-                        if cid == questId then return true end
-                    end
-                end
-            end
-            return false
+        local function OnQuestChanged()
+            self:RequestAutomaticScan("Quest accepted, removed or turned in")
         end
-
-        local function OnTrackedQuestChanged(_, arg1, arg2)
-            -- In Classic/Forever: QUEST_ACCEPTED passes (questLogIndex, questId) or (questId),
-            -- while QUEST_REMOVED / QUEST_TURNED_IN pass (questId, ...)
-            local qid = tonumber(arg2) or tonumber(arg1)
-            if IsQuestTrackedBySidecar(qid) then
-                self:RequestGuideReload()
+        self:RegisterEvent("QUEST_ACCEPTED", OnQuestChanged)
+        self:RegisterEvent("QUEST_REMOVED", OnQuestChanged)
+        self:RegisterEvent("QUEST_TURNED_IN", OnQuestChanged)
+        self:RegisterEvent("QUEST_LOG_UPDATE", function() self:CheckQuestLogForChanges() end)
+        self:RegisterEvent("PLAYER_ENTERING_WORLD", function() self:RequestAutomaticScan("Entered world", true) end)
+        self:RegisterEvent("ZONE_CHANGED_NEW_AREA", function() self:RequestAutomaticScan("Zone changed") end)
+        self:RegisterEvent("BAG_UPDATE_DELAYED", function()
+            local report = self.lastReport or {}
+            for _, issue in ipairs(report.issues or {}) do
+                if issue.reasonCode == "starter_item_missing" and self.Adapter:GetQuestStartAvailability(issue.blockingQuestId or issue.targetQuestId) then
+                    self:RequestGuideReload()
+                    return
+                end
             end
-        end
-
-        self:RegisterEvent("QUEST_ACCEPTED", OnTrackedQuestChanged)
-        self:RegisterEvent("QUEST_REMOVED", OnTrackedQuestChanged)
-        self:RegisterEvent("QUEST_TURNED_IN", OnTrackedQuestChanged)
+            local guide = self.Adapter.rxp.currentGuide
+            for _, step in ipairs(guide and guide.steps or {}) do
+                if step.rxpbq and step.rxpbq.stage == "accept" and not self.Adapter:GetQuestStartAvailability(step.rxpbq.questId) then
+                    self:RequestGuideReload()
+                    return
+                end
+            end
+            if self.drawerFrame and self.drawerFrame:IsShown() and self.activeDrawerTab == "dungeons" then
+                self:SafeCall("RefreshDungeonInventory", self.PopulateDrawer, self)
+            end
+        end)
 
         self:RegisterEvent("PLAYER_REGEN_ENABLED", function()
             if self.reloadAfterCombat then
                 self.reloadAfterCombat = false
-                self:RequestGuideReload()
+                local current = self.Adapter and self.Adapter.rxp and self.Adapter.rxp.currentGuide
+                if self.pendingReloadKey == self.Reliability:GuideKey(current) then self:RequestGuideReload() end
             elseif self.RefreshUI then
                 self:SafeCall("RefreshUI", self.RefreshUI, self)
+            end
+            local jump = self.Reliability.deferredJump
+            self.Reliability.deferredJump = nil
+            if jump and jump.token == self.Reliability.generation then
+                local current = self.Adapter.rxp.currentGuide
+                if self.Reliability:GuideKey(current) == jump.guideKey then
+                    for i, st in ipairs(current.steps or {}) do
+                        if st.stepId == jump.stepId then self.Reliability:ScheduleJump(current, i) break end
+                    end
+                end
             end
         end)
         self:RegisterEvent("PLAYER_LEVEL_UP", function(_, newLevel)

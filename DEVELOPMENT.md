@@ -42,7 +42,7 @@ You can validate all routing, chain resolution, payoff scanning, and RXP step sy
 .\scripts\run-tests.ps1
 ```
 
-`scripts/run-tests.ps1` automatically finds `lua`, `luajit`, or VS Code's bundled `lua-language-server.exe` runtime and executes `tests/run_tests.lua` (33 offline test suites mocking `RXPGuides`, `QuestieDB`, `QuestXP`, `ZoneDB`, and `HereBeDragons-2.0`).
+`scripts/run-tests.ps1` automatically finds `lua`, `luajit`, or VS Code's bundled `lua-language-server.exe` runtime and executes `tests/run_tests.lua` (89 offline test suites mocking `RXPGuides`, `QuestieDB`, `QuestXP`, `ZoneDB`, and `HereBeDragons-2.0`).
 
 ---
 
@@ -54,6 +54,7 @@ Files load in the exact order listed in `GuideWeaver.toc`:
 | :--- | :--- |
 | `Core.lua` | `AceAddon-3.0` bootstrap (`GuideWeaver`), `AceDB` saved variables (`GuideWeaverDB` & `GuideWeaverCharDB`), `SafeCall` (`xpcall` fault isolation), `/gw` + `/guideweaver` + `/rxpbq` commands, and `Adapter` wrapping `RXPGuides`, `QuestieDB`, `QuestiePlayer`, `QuestXP`, `ZoneDB`, and `HereBeDragons-2.0`. |
 | `Settings.lua` | `AceConfig-3.0` options panel in Blizzard AddOn Settings (`GuideWeaver`) and `/gw config`. |
+| `Reliability.lua` | Structured failure explanations, bounded diagnostic copy window, stable additional-step IDs, native progress tracking, anchors, and guarded resume/return behavior. Loads immediately after Core. |
 | `GuideStepIndex.lua` | Lazily indexes `.accept` / `.complete` / `.turnin` steps from other installed RXP guides in memory, isolating single-quest elements out of shared multi-quest hub steps so RXP's custom hints (gossip, items, auras) can be reused. |
 | `PayoffAnalyzer.lua` | Builds a non-blocking reverse prerequisite & quest-reward index over `QuestieDB` (`2,000` IDs/tick) and traces up to 10 hops ahead to find cumulative chain XP, Dungeon finales, Class quests, Rare/Epic rewards, RXP `ItemUpgrades` stat upgrades, bags, and spells. |
 | `ChainResolver.lua` | Scans `currentGuide.steps[currentStep..N]`, `#next` lookahead guides, and queued Dungeon Prep targets to find missing pickups, recursive `preQuestSingle` (OR) / `preQuestGroup` (AND) chains, party sync matches, and opportunistic breadcrumbs. |
@@ -63,7 +64,7 @@ Files load in the exact order listed in `GuideWeaver.toc`:
 | `RoutePlanner.lua` | Propagates `(wx, wy, instance, uiMapId)` coordinates, guards against `.hs` / `.fly` / boat teleport triangles and 20/25 Quest Log overflows, prefers post-`.fp`/`.home` hub slots, and runs monotonic DP (`dp[task][slot]`). |
 | `WorthEvaluator.lua` | Weighs immediate + end-of-chain payoff (plus party sync & group Elite rules) against terrain-aware detour and Quest Log capacity. Classifies candidates as `INJECT`, `FORCED`, `SKIPPED`, `IGNORED`, or `RECOMMENDED_SKIP`. |
 | `StepSynthesizer.lua` | Compiles authored templates or `QuestieDB`-derived RXP DSL lines via `rxp.ParseLine`, stamping deterministic `stepId`s (`0x40000000 + questId * 16 + stage`) so `/reload` preserves exact step progress, plus the `Woven Step` chain-link icon. |
-| `Injector.lua` | Wraps `rxp.ProcessGuideTable` non-destructively, supports 1-click `Stock Preview` comparison, commits Quest Log occupancy across woven chains, and attaches non-blocking inline warnings for `RECOMMENDED_SKIP` steps. |
+| `Injector.lua` | Wraps `rxp.ProcessGuideTable` non-destructively, supports Hide/Show added steps with saved-position restoration, commits Quest Log occupancy across woven chains, and attaches non-blocking inline warnings for `RECOMMENDED_SKIP` steps. |
 | `UI.lua` | Pure native WoW minimalist UI (zero `AceGUI` dependency): tucks a compact corner tab onto RXP's Guide Window with a right-click quick-skip menu and a slim `276px` pop-out side drawer (`Guide` & `Dungeons` tabs). |
 
 ---
@@ -99,3 +100,9 @@ Files load in the exact order listed in `GuideWeaver.toc`:
   gh workflow run release.yml --ref main -f release_ref=v1.4.0
   ```
 - See [branding/RELEASE-HANDOFF.md](branding/RELEASE-HANDOFF.md) for the verified release state and remaining CurseForge steps. The packager uploads addon files; gallery images and the project description are separate updates.
+
+## Release notes and publishing
+
+`CHANGELOG.md` contains the current release's player-facing Markdown notes. `.pkgmeta` declares it as `manual-changelog`, so BigWigs Packager sends those notes with the CurseForge file and the GitHub release. Keep historical copies under `branding/releases/v<version>.md` (excluded from the addon ZIP). For each release, replace the current notes and save the matching archive; do not leave a previous release's notes in place.
+
+Update both `GuideWeaver.toc` and `addon.version` in Core.lua, run all offline suites, build and inspect the ZIP, then commit the reviewed changes. Publish only when the user authorizes it. Push main and a new annotated `v<version>` tag. The release workflow verifies that tag, runtime version, TOC version and changelog title agree before uploading. Verify the workflow logs for CurseForge acceptance and inspect the GitHub release notes/assets; an accepted upload does not establish CurseForge moderation approval.

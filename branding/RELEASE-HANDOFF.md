@@ -1,5 +1,17 @@
 # GuideWeaver release handoff
 
+## v1.4.1 - December 8, 2026
+
+The user explicitly authorized publishing the completed reliability/route/bridge/automatic-refresh/UX changes to GitHub and CurseForge. This supersedes the earlier local-only restriction. Runtime/TOC version: **1.4.1**, promoted from `1.4.1-local.2`.
+
+- GitHub release: https://github.com/AzkabanAdmin/GuideWeaver/releases/tag/v1.4.1
+- Release notes: [CHANGELOG.md](../CHANGELOG.md); archived at [releases/v1.4.1.md](releases/v1.4.1.md).
+- `.pkgmeta` already used `manual-changelog` with Markdown. Updated the notes for this release and added a workflow guard against mismatched release tag, TOC/runtime version or changelog heading.
+- Validation and upload results are recorded below after publishing.
+- Detailed implementation and test checklist: [LOCAL-TEST-HANDOFF.md](LOCAL-TEST-HANDOFF.md).
+
+## Historical v1.4.0 handoff
+
 Updated December 7, 2026 (America/Phoenix).
 
 ## Project and authorization

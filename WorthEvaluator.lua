@@ -16,7 +16,8 @@ local math_max, math_min, math_floor = math.max, math.min, math.floor
 local WorthEvaluator = {}
 addon.WorthEvaluator = WorthEvaluator
 
-local function MarkSkippedOrAlert(candidate, profile, baseReason)
+local function MarkSkippedOrAlert(candidate, profile, baseReason, code)
+    candidate.reasonCode = code or "value_or_detour_policy"
     if candidate.isClassChainQueue then
         candidate.decision = "SKIPPED"
         candidate.isImportantSkip = false
@@ -41,9 +42,9 @@ local function MarkSkippedOrAlert(candidate, profile, baseReason)
         candidate.isImportantSkip = true
         candidate.inject = false
         local missedDesc = payoff.summaryText or fmt("+%d total chain XP", payoff.fullChainXP or candidate.totalXP or 0)
-        candidate.reason = fmt("Recommended skip (%s): skipping also skips: %s", baseReason, missedDesc)
+        candidate.reason = fmt("Held for your decision (%s). Completing this chain can lead to: %s", baseReason, missedDesc)
         candidate.alertNote = fmt(
-            "|cffffaa33[Important Chain Far: Recommended Skip]|r Skipping |cffffd100%s|r (%s) also skips: %s (Est. +%d chain XP). Use |cff00ccff/gw|r to Force Inject.",
+            "|cffffaa33[Important Chain: Your Call]|r |cffffd100%s|r (%s) can lead to: %s (Est. +%d chain XP). Open |cff00ccff/gw|r to review.",
             tostring(candidate.targetQuestName),
             baseReason,
             missedDesc,
@@ -132,7 +133,14 @@ function WorthEvaluator:Evaluate(candidate)
 
     candidate.worthRatio = math_floor(worthRatio * 100 + 0.5) / 100
 
-    -- 1. Explicit per-character user overrides always win
+    -- Hard constraints apply to Auto, Prompt and Force alike.
+    if candidate.routeBlocked or candidate.questLogBlocked then
+        candidate.inject, candidate.decision = false, "UNRESOLVED"
+        candidate.reasonCode = candidate.routeBlocked and "no_safe_slot" or "quest_log_full"
+        candidate.reason = addon.Reliability:Reason(candidate.reasonCode)
+        return candidate
+    end
+    -- 1. Explicit per-character user overrides win over discretionary policy
     local override = addon:GetQuestOverride(candidate.targetQuestId)
     if not override then
         for _, cid in ipairs(candidate.chainQuestIds or {}) do
@@ -158,6 +166,15 @@ function WorthEvaluator:Evaluate(candidate)
         return candidate
     end
 
+    if candidate.isCompletedTurnin then
+        local limit = tonumber(profile.completedTurninMaxDetourYards) or 400
+        candidate.inject = detourYards <= limit
+        candidate.decision = candidate.inject and "INJECT" or "SKIPPED"
+        candidate.reasonCode = candidate.inject and "completed_turnin_on_route" or "completed_turnin_far"
+        candidate.reason = candidate.inject and "Complete in your quest log: turn in along the route before leaving."
+            or "Complete in your quest log, but the turn-in needs a larger detour. Kept for later."
+        return candidate
+    end
     -- 2. Unreachable / cross-continent guard (alerts if chain ahead is important!)
     if detourYards >= 20000 then
         return MarkSkippedOrAlert(candidate, profile, "other continent / unreachable zone")

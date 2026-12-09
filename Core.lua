@@ -13,7 +13,7 @@ _G.RXPBestQuest = addon
 
 addon.name = addonName or "GuideWeaver"
 addon.displayTitle = "GuideWeaver"
-addon.version = "1.4.0"
+addon.version = "1.4.1"
 addon.previewStockMode = false
 
 local pairs, ipairs, type, tonumber, tostring = pairs, ipairs, type, tonumber, tostring
@@ -30,6 +30,8 @@ addon.DEFAULTS = {
         injectionMode = "auto",          -- "auto" | "prompt"
         showStepNote = true,             -- Add subtle note line on injected steps
         includeOptionalTurnIns = true,   -- Recover #optional / skipIfMissing turn-ins if worth it
+        recoverCompletedTurnins = true,
+        completedTurninMaxDetourYards = 400,
         breadcrumbMode = "opportunistic",-- "off" | "opportunistic" | "worth_it"
         breadcrumbMaxYards = 150,        -- Max detour yards for opportunistic breadcrumbs
         lookaheadGuides = 1,             -- Number of #next chapters to scan ahead (0..3)
@@ -1304,6 +1306,10 @@ end
 
 function Adapter:IsQuestTurnedIn(questId)
     if not questId then return false end
+    if _G.C_QuestLog and _G.C_QuestLog.IsOnQuest then
+        local ok, active = pcall(_G.C_QuestLog.IsOnQuest, questId)
+        if ok and active then return false end
+    end
     if self.rxp and type(self.rxp.IsQuestTurnedIn) == "function" then
         local ok, res = pcall(self.rxp.IsQuestTurnedIn, questId)
         if ok and res then return true end
@@ -1320,6 +1326,10 @@ end
 
 function Adapter:IsOnQuest(questId)
     if not questId then return false end
+    if _G.C_QuestLog and _G.C_QuestLog.IsOnQuest then
+        local ok, active = pcall(_G.C_QuestLog.IsOnQuest, questId)
+        if ok and active ~= nil then return active == true end
+    end
     if self.rxp and type(self.rxp.IsOnQuest) == "function" then
         local ok, res = pcall(self.rxp.IsOnQuest, questId)
         if ok and res then return true end
@@ -1333,6 +1343,10 @@ end
 
 function Adapter:IsQuestComplete(questId)
     if not questId then return false end
+    if _G.C_QuestLog and _G.C_QuestLog.IsComplete then
+        local ok, complete = pcall(_G.C_QuestLog.IsComplete, questId)
+        if ok and complete ~= nil then return complete == true end
+    end
     if self.rxp and type(self.rxp.IsQuestComplete) == "function" then
         local ok, res = pcall(self.rxp.IsQuestComplete, questId)
         if ok and res then return true end
@@ -1659,6 +1673,41 @@ function Adapter:PickBestSpawn(spawns, refPoint)
     return best
 end
 
+-- Item starters are actionable only when owned. A boss/drop location is not
+-- an available quest giver, even if an authored guide has an .accept line.
+function Adapter:GetQuestStartAvailability(questId)
+    if self:IsOnQuest(questId) or self:IsQuestTurnedIn(questId) then return true end
+    local q = self:GetQuestData(questId)
+    if not q then return false, "unknown_quest" end
+    local starters = q.startedBy or {}
+    if (type(starters[1]) == "table" and #starters[1] > 0)
+        or (type(starters[2]) == "table" and #starters[2] > 0) then return true end
+    local items = starters[3]
+    if not items or #items == 0 then
+        local hit = self:FindForeverDungeonJournalEntry(questId)
+        local item = hit and hit.quest and hit.quest.startItem
+        if item and tonumber(item[1]) then items = {tonumber(item[1])} end
+    end
+    if type(items) == "table" and #items > 0 then
+        for _, id in ipairs(items) do if self:PlayerHasItemInBags(id) then return true, nil, id end end
+        return false, "starter_item_missing", items[1]
+    end
+    return true
+end
+
+function Adapter:GetPlayerRoutePosition()
+    local map = _G.C_Map
+    if not (map and map.GetBestMapForUnit and map.GetPlayerMapPosition) then return nil end
+    local id = map.GetBestMapForUnit("player")
+    local pos = id and map.GetPlayerMapPosition(id, "player")
+    if not pos then return nil end
+    local x, y = pos:GetXY()
+    if not x or not y then return nil end
+    local wx, wy, instance = self:ZoneCoordsToWorld(id, x * 100, y * 100)
+    if not wx or not wy then return nil end
+    return {uiMapId=id, x=x*100, y=y*100, wx=wx, wy=wy, instance=instance}
+end
+
 function Adapter:ResolveStarterInfo(questId, refPoint)
     local q = self:GetQuestData(questId)
     if not q or type(q.startedBy) ~= "table" then return nil end
@@ -1722,27 +1771,15 @@ function Adapter:ResolveStarterInfo(questId, refPoint)
                 bagLoc.inBags = true
                 return bagLoc
             end
-
-            if item and type(item.npcDrops) == "table" then
-                local dropMobCount = #item.npcDrops
-                for _, npcId in ipairs(item.npcDrops) do
-                    local npc = self:GetNPC(npcId)
-                    if npc and npc.spawns then
-                        local loc = self:PickBestSpawn(npc.spawns, refPoint)
-                        if loc then
-                            loc.kind = "item"
-                            loc.id = itemId
-                            loc.itemName = itemName
-                            loc.mobId = npcId
-                            loc.name = npc.name
-                            loc.dropMobCount = dropMobCount
-                            loc.isWorldDropStarter = (dropMobCount > 10)
-                            return loc
-                        end
-                    end
-                end
-            end
         end
+    end
+
+    local available, _, itemId = self:GetQuestStartAvailability(questId)
+    if available and itemId then
+        local loc = {}
+        for k, v in pairs(refPoint or {}) do loc[k] = v end
+        loc.kind, loc.id, loc.inBags = "item_in_bags", itemId, true
+        return loc
     end
 
     return nil
@@ -1949,6 +1986,7 @@ function addon:OnInitialize()
 end
 
 function addon:OnEnable()
+    if self.charDb and self.charDb.char then self.previewStockMode = self.charDb.char.previewStockMode == true end
     self:TryActivateIntegration()
 end
 
@@ -1959,6 +1997,7 @@ function addon:TryActivateIntegration()
 
     if self.Adapter:Bind() then
         self.integrationActive = true
+        self:StartAutomaticScanning()
         if self.InstallInjectorHook then
             self:SafeCall("InstallInjectorHook", self.InstallInjectorHook, self)
         end
@@ -2034,11 +2073,78 @@ function addon:SetQuestOverride(questId, mode)
     self:RequestGuideReload()
 end
 
+-- Coalesce changing game state before rebuilding the route. Event storms must
+-- not repeatedly parse guides or reuse quest data captured during login.
+function addon:RequestAutomaticScan(reason, refreshTemplates)
+    self.automaticScanReason = reason or "Game state changed"
+    self.refreshTemplatesPending = self.refreshTemplatesPending or refreshTemplates
+    if self.automaticScanScheduled then return end
+    self.automaticScanScheduled = true
+    local function scan()
+        self.automaticScanScheduled = nil
+        self.Adapter:InvalidateCache()
+        if self.refreshTemplatesPending and self.GuideStepIndex then
+            local index = self.GuideStepIndex
+            index.cache, index.scannedGroups = {}, {}
+            index.parsedGuidesScanned, index.crossGroupsScanned = nil, nil
+        end
+        if self.refreshTemplatesPending and self.PayoffAnalyzer then self.PayoffAnalyzer:ResetIndex() end
+        self.refreshTemplatesPending = nil
+        self.lastScanReason = self.automaticScanReason
+        self:RequestGuideReload()
+    end
+    if _G.C_Timer and _G.C_Timer.After then _G.C_Timer.After(0.6, scan) else scan() end
+end
+
+function addon:CheckQuestLogForChanges()
+    local ids = self.Adapter:GetActiveQuestIds()
+    table.sort(ids)
+    local parts = {}
+    for _, id in ipairs(ids) do
+        parts[#parts+1] = tostring(id) .. (self.Adapter:IsQuestComplete(id) and ":ready" or ":active")
+    end
+    local signature = table.concat(parts, ",")
+    if signature ~= self.questLogScanSignature then
+        self.questLogScanSignature = signature
+        self:RequestAutomaticScan("Quest log changed")
+    end
+end
+
+function addon:StartAutomaticScanning()
+    if self.automaticScanningStarted then return end
+    self.automaticScanningStarted = true
+    -- Questie/RXP may expose modules before all asynchronous data has arrived.
+    if _G.C_Timer and _G.C_Timer.After then
+        for _, delay in ipairs({2, 6, 15}) do
+            _G.C_Timer.After(delay, function() self:RequestAutomaticScan("Login data ready", true) end)
+        end
+    end
+    if _G.C_Timer and _G.C_Timer.NewTicker then
+        self.routeScanTicker = _G.C_Timer.NewTicker(15, function()
+            local rxp = self.Adapter.rxp
+            if not rxp or not rxp.currentGuide or rxp.currentGuide.empty then return end
+            self:CheckQuestLogForChanges()
+            if self.PayoffAnalyzer and not self.PayoffAnalyzer.indexReady and not self.PayoffAnalyzer.indexStarted then
+                self:RequestAutomaticScan("Waiting for quest data")
+            end
+            local pos = self.Adapter:GetPlayerRoutePosition()
+            local old = self.lastRouteScanPosition
+            if pos and (not old or old.instance ~= pos.instance or
+                (pos.wx-old.wx)^2 + (pos.wy-old.wy)^2 >= 250^2) then
+                self.lastRouteScanPosition = pos
+                self:RequestAutomaticScan("Moved along route")
+            end
+        end)
+    end
+end
+
 function addon:RequestGuideReload()
     local rxp = self.Adapter and self.Adapter.rxp
     if not rxp or not rxp.currentGuide or rxp.currentGuide.empty then
         return
     end
+    self.pendingReloadKey = self.Reliability:GuideKey(rxp.currentGuide)
+    self.Reliability.generation = self.Reliability.generation + 1
     if _G.InCombatLockdown and _G.InCombatLockdown() then
         self.reloadAfterCombat = true
         return
@@ -2048,6 +2154,13 @@ function addon:RequestGuideReload()
 
     local function doReload()
         self.reloadScheduled = false
+        local key = self.pendingReloadKey
+        self.pendingReloadKey = nil
+        if self.Reliability:GuideKey(rxp.currentGuide) ~= key then return end
+        if _G.InCombatLockdown and _G.InCombatLockdown() then
+            self.pendingReloadKey, self.reloadAfterCombat = key, true
+            return
+        end
         if rxp.currentGuide and not rxp.currentGuide.empty and type(rxp.ReloadGuide) == "function" then
             self:SafeCall("ReloadGuide", rxp.ReloadGuide, rxp, true)
         end
@@ -2061,11 +2174,29 @@ function addon:RequestGuideReload()
 end
 
 function addon:ToggleStockPreview(forceState)
+    local rxp = self.Adapter and self.Adapter.rxp
+    local anchor = rxp and self.Reliability:CaptureAnchor(rxp.currentGuide)
+    local char = self.charDb and self.charDb.char
+    local wasStock = self.previewStockMode
     if forceState ~= nil then
         self.previewStockMode = forceState and true or false
     else
         self.previewStockMode = not self.previewStockMode
     end
+    if char then
+        char.previewStockMode = self.previewStockMode
+        if self.previewStockMode and not wasStock and rxp and rxp.currentGuide then
+            local ok, index, id = pcall(rxp.GetGuideProgress, rxp.currentGuide)
+            if ok then
+                char.stockReturn = {guideKey=self.Reliability:GuideKey(rxp.currentGuide), stepId=id or
+                    (rxp.currentGuide.steps[index or 1] and rxp.currentGuide.steps[index or 1].stepId), anchor=anchor}
+            end
+        elseif not self.previewStockMode and wasStock then
+            self.Reliability.pendingSyntheticRestore = char.stockReturn
+            char.stockReturn = nil
+        end
+    end
+    if anchor and not self.Reliability.pendingSyntheticRestore then self.Reliability.pendingRestore = anchor end
     self:RequestGuideReload()
 end
 
@@ -2118,7 +2249,13 @@ end
 
 function addon:HandleSlashCommand(input)
     input = (input or ""):match("^%s*(.-)%s*$"):lower()
-    if input == "config" or input == "settings" or input == "options" then
+    if input == "diagnose" then
+        self:ShowDiagnosticReport()
+    elseif input == "resume" or input == "resume confirm" then
+        self:ResumeRecovery(input == "resume confirm")
+    elseif input == "discard" then
+        self:DiscardRecovery()
+    elseif input == "config" or input == "settings" or input == "options" then
         if self.OpenSettings then
             self:OpenSettings()
         end
@@ -2143,10 +2280,10 @@ function addon:HandleSlashCommand(input)
     elseif input == "return" or input == "cancel" then
         if self.ChapterBridge and self.ChapterBridge:GetActiveBridge() then
             self.ChapterBridge:CancelBridge()
-            self:Notify("Cancelled Chapter Bridge and restored your original guide.")
+            self:Notify("Cancelled Chapter Bridge. Return focus is restored only when the source guide and anchor can be verified.")
         elseif self.ExcursionManager and self.ExcursionManager:GetActiveExcursion() then
             self.ExcursionManager:CancelExcursion()
-            self:Notify("Ended Excursion and returned focus to your guide step.")
+            self:Notify("Ended Excursion. Return focus is restored only when the source guide and anchor can be verified.")
         else
             self:Notify("No active Excursion or Chapter Bridge running.")
         end
@@ -2175,7 +2312,9 @@ function addon:HandleSlashCommand(input)
             self.charDb.char.queuedClassQuests = {}
             self.charDb.char.activeExcursion = nil
             self.charDb.char.activeBridge = nil
+            self.charDb.char.previewStockMode, self.charDb.char.stockReturn = false, nil
         end
+        self.Reliability.pendingRestore, self.Reliability.notice, self.Reliability.confirmApproximate = nil, nil, nil
         self.previewStockMode = false
         self:RequestGuideReload()
         self:Notify("Cleared per-character overrides and dungeon prep queue.")

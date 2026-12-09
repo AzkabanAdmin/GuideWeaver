@@ -14,9 +14,9 @@ Whether you outlevel a chapter after running dungeons with friends, unlock multi
 - **Dungeon Pre-Quest Checklist & `Forever Dungeon Journal` Deep-Link (`/gw dungeons`)**:
   - Clickable **Dungeon Picker** covering Classic & custom Forever dungeons (including 10-step outdoor item-bridged chains like *Destruction in Deadmines*), 1-click pre-chain route queuing, and 1-click deep-linking straight to the exact dungeon wing & quest page in **Forever Dungeon Journal**.
 - **Outleveled Chapter Wrap-Up & Bridge (`/gw bridge`)**:
-  - Outleveled `"25-27"` at Level 28? Walks ahead across `#next` chapters to find your level bracket (`"28-30"`), flags safe-to-abandon filler (**Drop All**), and builds an **Interim Bridge Guide** that finishes `100%`-complete turn-ins, missed `.fp` Flight Paths, and next-chapter prerequisites before advancing.
+  - Outleveled `"25-27"` at Level 28? Walks ahead across `#next` chapters to find your level bracket (`"28-30"`), builds a preparation route for required next-chapter quests and nearby completed hand-ins, then advances. Other quests stay in the log; extras require opt-in.
 - **"Do No Harm" Route & Quest Log Guards**:
-  - Protects against `.hs` / `.fly` teleport-triangle illusions, cross-zone mountain walls, unowned RNG world-drop grinds, and `20/25` Quest Log overflows, plus 1-click **Stock Preview** (`Alt-Click`) to compare unmodified RXP vs. woven steps live.
+  - Protects against `.hs` / `.fly` teleport-triangle illusions, cross-zone mountain walls, unowned RNG world-drop grinds, and `20/25` Quest Log overflows, plus **Hide added steps / Show added steps** (`Alt-Click`) to control additions while retaining your saved place.
 
 ## Commands
 
@@ -24,12 +24,14 @@ Whether you outlevel a chapter after running dungeons with friends, unlock multi
 - `/gw bridge`: Open the **Outleveled Chapter Wrap-Up & Bridge** tab.
 - `/gw dungeons`: Open the **Dungeon Pre-Quest Ready Check** tab.
 - `/gw return`: End an active Excursion or Chapter Bridge and snap back to your paused step.
-- `/gw stock`: Toggle **Stock Preview** (compare unmodified guide vs. woven steps).
+- `/gw stock`: Hide/show GuideWeaver additions while keeping RestedXP visible.
 - `/gw config`: Open **Settings** in Blizzard AddOn Options.
 
 ## Local Development & Multi-Computer Setup
 
-Run `./scripts/link-addon.ps1` in PowerShell to create a directory junction from your WoW `Interface\AddOns\GuideWeaver` folder to this repository, then restart WoW once (or `/reload` on subsequent edits). Run `./scripts/run-tests.ps1` to execute the offline test suite (`33` test suites).
+**v1.4.1** adds safer prerequisite recovery, nearby completed hand-ins, a clearer Bridge, automatic rechecks and Review / Ignore controls. See [release notes](CHANGELOG.md) and the [implementation and test checklist](branding/LOCAL-TEST-HANDOFF.md). New commands: `/gw diagnose`, `/gw resume`, `/gw resume confirm`, and `/gw discard`.
+
+Run `./scripts/link-addon.ps1` in PowerShell to create a directory junction from your WoW `Interface\AddOns\GuideWeaver` folder to this repository, then restart WoW once (or `/reload` on subsequent edits). Run `./scripts/run-tests.ps1` to execute the offline test suite (`89` test suites).
 
 See [DEVELOPMENT.md](DEVELOPMENT.md) for architecture details and [branding/MEDIA-HANDOFF.md](branding/MEDIA-HANDOFF.md) for the CurseForge screenshot & media pipeline.
 

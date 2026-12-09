@@ -126,6 +126,7 @@ end
 local function BuildFutureRequiredQuestSet(targetGuide, refPoint)
     local required = {} -- `[questId] = reasonString`
     local referenced = {}
+    local issues = {}
     if not (targetGuide and addon.ChainResolver) then
         return required, referenced
     end
@@ -134,23 +135,23 @@ local function BuildFutureRequiredQuestSet(targetGuide, refPoint)
     local targetName = tostring(targetGuide.displayname or targetGuide.name or "Next Guide")
 
     local guidesToCheck = { targetGuide }
-    local afterTarget = addon.ChainResolver:FetchNextGuide(targetGuide)
-    if afterTarget then
-        tinsert(guidesToCheck, afterTarget)
-    end
 
     for gIdx, g in ipairs(guidesToCheck) do
         local sched = addon.ChainResolver:BuildGuideQuestSchedule(g, 1, true, gIdx)
         for qid, entry in pairs(sched) do
             referenced[qid] = true
-            if not Adapter:IsQuestTurnedIn(qid) then
+            if not Adapter:IsQuestTurnedIn(qid) and not Adapter:GetQuestData(qid) then
+                issues[#issues+1] = addon.Reliability:Issue({questId=qid,guideName=targetName}, "unknown_quest", "bridge_prerequisites", qid)
+            elseif not Adapter:IsQuestTurnedIn(qid) and (Adapter:IsOnQuest(qid) or Adapter:IsQuestIntrinsicallyEligible(qid))
+                and (not entry.isOptionalTurnin or entry.firstAccept or entry.firstComplete) then
                 -- If `g` completes or turns in `qid` WITHOUT accepting it in `g` (and not purely optional), we MUST have `qid`!
                 if not entry.firstAccept and (entry.firstComplete or (entry.firstTurnin and not entry.isOptionalTurnin)) then
                     required[qid] = fmt("Needed directly in %s", gIdx == 1 and targetName or (g.displayname or g.name))
                 end
 
                 -- Also mark all uncompleted prerequisites of `qid`!
-                local prereqs = addon.ChainResolver:ResolvePrereqList(qid, 9999, sched, refPoint, 5)
+                local prereqs, code, detail = addon.ChainResolver:ResolvePrereqList(qid, 9999, sched, refPoint,
+                    (addon.db.profile.maxChainDepth or 5))
                 if type(prereqs) == "table" then
                     local qData = Adapter:GetQuestData(qid)
                     local unlockLabel = (qData and qData.name) or ("#" .. tostring(qid))
@@ -159,12 +160,14 @@ local function BuildFutureRequiredQuestSet(targetGuide, refPoint)
                             required[pid] = required[pid] or fmt("Unlocks %s in %s", unlockLabel, targetName)
                         end
                     end
+                else
+                    issues[#issues+1] = addon.Reliability:Issue({questId=qid, guideName=targetName}, code, "bridge_prerequisites", nil, detail)
                 end
             end
         end
     end
 
-    return required, referenced
+    return required, referenced, issues
 end
 
 -- Scans skipped chapters `[currentGuide[startStep..N], intermediate_1..H-1]` for `.fp` Flight Path steps
@@ -233,7 +236,7 @@ function ChapterBridge:EvaluateBridge(guide, startStep, stepCoords, hopIndex)
     local targetGuide = targetInfo.guide
 
     startStep = math_max(1, math_min(startStep or 1, #guide.steps))
-    local refPoint = (stepCoords and stepCoords[startStep]) or nil
+    local refPoint = Adapter:GetPlayerRoutePosition() or (stepCoords and stepCoords[startStep]) or nil
 
     -- Build skipped slices `[currentGuide[startStep..end], chain[1..hopIndex-1]]`
     local skippedSlices = {
@@ -248,7 +251,7 @@ function ChapterBridge:EvaluateBridge(guide, startStep, stepCoords, hopIndex)
         end
     end
 
-    local futureRequired, futureReferenced = BuildFutureRequiredQuestSet(targetGuide, refPoint)
+    local futureRequired, futureReferenced, blockedIssues = BuildFutureRequiredQuestSet(targetGuide, refPoint)
 
     -- 1. Audit every quest currently in the player's Quest Log!
     local activeQuestIds = Adapter:GetActiveQuestIds()
@@ -276,6 +279,7 @@ function ChapterBridge:EvaluateBridge(guide, startStep, stepCoords, hopIndex)
                         questId = qid,
                         name = qName,
                         kind = "READY_TURNIN",
+                        required = futureRequired[qid] ~= nil,
                         includeTurnin = true,
                         xp = Adapter:GetQuestXP(qid) or 0,
                         reason = "100% complete in log: turn in before leaving",
@@ -311,13 +315,13 @@ function ChapterBridge:EvaluateBridge(guide, startStep, stepCoords, hopIndex)
                         })
                     end
                 end
-            else
+            elseif q then
                 -- Dead-end outleveled filler sitting incomplete in Quest Log -> Safe to Abandon!
                 tinsert(abandonList, {
                     questId = qid,
                     name = qName,
                     questLevel = q and q.questLevel or playerLevel,
-                    reason = fmt("Lv%d standalone filler: not needed in %s", q and q.questLevel or playerLevel, targetInfo.displayName),
+                    reason = fmt("Not referenced by %s. Keep it unless you choose to abandon it.", targetInfo.displayName),
                 })
             end
         end
@@ -335,8 +339,13 @@ function ChapterBridge:EvaluateBridge(guide, startStep, stepCoords, hopIndex)
     local targetSched = addon.ChainResolver:BuildGuideQuestSchedule(targetGuide, 1, true, 1)
     for _, qid in ipairs(orderedReqIds) do
         -- Ensure topological prereq order via `ResolvePrereqList`
-        local preChain = addon.ChainResolver:ResolvePrereqList(qid, 9999, {}, refPoint, 5) or {}
-        tinsert(preChain, qid)
+        local preChain, resolveError = addon.ChainResolver:ResolvePrereqList(qid, 9999, {}, refPoint, addon.db.profile.maxChainDepth or 5)
+        if not preChain then
+            blockedIssues[#blockedIssues+1] = addon.Reliability:Issue({questId=qid}, resolveError, "bridge_prerequisites", qid)
+            preChain = {}
+        else
+            tinsert(preChain, qid)
+        end
         for _, cid in ipairs(preChain) do
             if not wrapUpSeen[cid] and not Adapter:IsQuestTurnedIn(cid) then
                 local starter = Adapter:ResolveStarterInfo(cid, refPoint)
@@ -354,6 +363,8 @@ function ChapterBridge:EvaluateBridge(guide, startStep, stepCoords, hopIndex)
                         xp = Adapter:GetQuestXP(cid) or 0,
                         reason = futureRequired[qid] or ("Pre-req for " .. targetInfo.displayName),
                     })
+                else
+                    blockedIssues[#blockedIssues+1] = addon.Reliability:Issue({questId=qid}, "required_detour_far", "bridge_route", cid)
                 end
             end
         end
@@ -361,6 +372,23 @@ function ChapterBridge:EvaluateBridge(guide, startStep, stepCoords, hopIndex)
 
     -- 3. Scan skipped steps for missed `.fp` Flight Paths!
     local missedFPs = ExtractMissedFlightPathSteps(skippedSlices)
+
+    local requiredQuests, optionalQuests, departureTurnins = {}, {}, {}
+    local destination = addon.RoutePlanner:BuildStepCoordinateMap(targetGuide)[1]
+    for _, wq in ipairs(wrapUpQuests) do
+        if wq.kind == "NEXT_PREREQ" or wq.required then
+            requiredQuests[#requiredQuests+1] = wq
+            local tasks, code = addon.ChainResolver:BuildQuestStageTasks(wq.questId, refPoint, {}, 9999, wq.includeTurnin)
+            if not tasks then
+                blockedIssues[#blockedIssues+1] = addon.Reliability:Issue({questId=wq.questId}, code, "bridge_tasks", wq.questId)
+            end
+        elseif wq.kind == "READY_TURNIN" and profile.recoverCompletedTurnins ~= false
+            and addon.RoutePlanner:TurninFitsDeparture(Adapter:ResolveFinisherInfo(wq.questId, refPoint), refPoint, destination) then
+            departureTurnins[#departureTurnins+1] = wq
+        else
+            optionalQuests[#optionalQuests+1] = wq
+        end
+    end
 
     return {
         hasNextGuide = true,
@@ -375,6 +403,11 @@ function ChapterBridge:EvaluateBridge(guide, startStep, stepCoords, hopIndex)
         targetInfo = targetInfo,
         abandonList = abandonList,
         wrapUpQuests = wrapUpQuests,
+        requiredQuests = requiredQuests,
+        optionalQuests = optionalQuests,
+        departureTurnins = departureTurnins,
+        blockedIssues = blockedIssues,
+        canStart = #blockedIssues == 0,
         missedFPs = missedFPs,
         skippedStepCount = skippedStepCount,
     }
@@ -458,10 +491,42 @@ function ChapterBridge:GetActiveBridge()
     return char and char.activeBridge or nil
 end
 
+function ChapterBridge:OrderBridgeQuests(items, origin)
+    local pending, result = {}, {}
+    for _, item in ipairs(items) do pending[item.questId] = item end
+    while next(pending) do
+        local best, bestCost
+        for id, item in pairs(pending) do
+            local prerequisites = addon.ChainResolver:ResolvePrereqList(id, 9999, {}, origin, addon.db.profile.maxChainDepth or 5)
+            local ready = prerequisites ~= nil
+            for _, pid in ipairs(prerequisites or {}) do if pending[pid] then ready = false end end
+            if ready then
+                local loc = addon.Adapter:IsQuestComplete(id) and addon.Adapter:ResolveFinisherInfo(id, origin)
+                    or addon.Adapter:ResolveStarterInfo(id, origin)
+                local cost = loc and origin and addon.Adapter:TravelDistance(origin, loc) or 0
+                if not best or cost < bestCost or (cost == bestCost and id < best.questId) then best, bestCost = item, cost end
+            end
+        end
+        -- Evaluation reports unresolved dependencies; retain deterministic order
+        -- here so the generation guard can surface rather than execute them.
+        if not best then
+            local id = next(pending)
+            best = pending[id]
+        end
+        result[#result+1], pending[best.questId] = best, nil
+        origin = addon.Adapter:ResolveFinisherInfo(best.questId, origin) or origin
+    end
+    return result
+end
+
 function ChapterBridge:StartBridge(hopIndex)
     local rxp = addon.Adapter and addon.Adapter.rxp
     local char = addon.charDb and addon.charDb.char
     if not (rxp and char and rxp.currentGuide and not rxp.currentGuide.empty) then
+        return false
+    end
+    if char.activeExcursion or char.activeBridge then
+        addon:Notify("Finish, cancel, or discard the saved detour before starting another Chapter Bridge.")
         return false
     end
 
@@ -479,17 +544,23 @@ function ChapterBridge:StartBridge(hopIndex)
     end
 
     local target = eval.targetInfo
+    if eval.canStart == false then
+        addon:Notify("Bridge not started: a prerequisite cannot be prepared safely. Review the Bridge tab or /gw diagnose.")
+        self.lastIssues = eval.blockedIssues
+        return false
+    end
     local guideKey = guide.key or ((guide.group or "") .. "|" .. (guide.name or ""))
     self:DismissOutlevelPrompt(guideKey)
 
     -- If there are ZERO quests to abandon and ZERO wrap-up tasks/FPs, jump straight into the target guide!
-    if #eval.abandonList == 0 and #eval.wrapUpQuests == 0 and #eval.missedFPs == 0 then
+    if #eval.requiredQuests == 0 and #eval.departureTurnins == 0 and (not addon.bridgeIncludeExtras or (#eval.optionalQuests == 0 and #eval.missedFPs == 0)) then
         char.activeBridge = nil
         return addon.Adapter:LoadTargetGuide(target.group, target.name)
     end
 
     local anchorStep = guide.steps and guide.steps[startStep]
     char.activeBridge = {
+        anchor = addon.Reliability:CaptureAnchor(guide, startStep),
         sourceGuideKey = guideKey,
         anchorStepId = anchorStep and anchorStep.stepId or nil,
         anchorFallbackIdx = startStep,
@@ -497,6 +568,7 @@ function ChapterBridge:StartBridge(hopIndex)
         targetName = target.name,
         targetDisplay = target.displayName,
         hopIndex = eval.hopIndex,
+        includeExtras = addon.bridgeIncludeExtras == true,
     }
 
     self.jumpToBridgeStart = true
@@ -507,10 +579,11 @@ end
 function ChapterBridge:CancelBridge()
     local char = addon.charDb and addon.charDb.char
     if not (char and char.activeBridge) then return end
-    local anchorStepId = char.activeBridge.anchorStepId
+    local anchor = addon.Reliability:ActionAnchor(char.activeBridge)
     char.activeBridge = nil
-    self.restoreBridgeAnchorId = anchorStepId
-    addon:RequestGuideReload()
+    self.restoreBridgeAnchorId = nil
+    self.jumpToBridgeStart = nil
+    addon.Reliability:Restore(anchor)
 end
 
 -- Synthesizes the compact Interim Bridge step sequence (`[1..startStep-1]` + Bridge Steps -> `.next <Target>`)!
@@ -518,50 +591,40 @@ function ChapterBridge:BuildBridgeGuideSteps(processedGuide, startStep, stepCoor
     local char = addon.charDb and addon.charDb.char
     local br = char and char.activeBridge
     if not br then return nil end
+    if br.suspended then return nil end
 
     local guideKey = processedGuide.key or ((processedGuide.group or "") .. "|" .. (processedGuide.name or ""))
     if br.sourceGuideKey ~= guideKey then
         -- Player already transitioned into the next guide! Clear `activeBridge` cleanly.
-        char.activeBridge = nil
+        br.suspended = true
         return nil
     end
 
+    local anchorSlot = addon.Reliability:ResolveAnchor(addon.Reliability:ActionAnchor(br), processedGuide)
+    if not anchorSlot then
+        br.suspended = true
+        addon.Reliability.notice = "Chapter Bridge paused: its original step changed. Resume to review or Discard."
+        return nil
+    end
+    startStep = anchorSlot
     local eval = self:EvaluateBridge(processedGuide, startStep, stepCoords, br.hopIndex)
     if not (eval and eval.hasNextGuide and eval.targetInfo) then
         char.activeBridge = nil
         return nil
     end
+    if eval.canStart == false then
+        local issue = eval.blockedIssues[1]
+        return addon.Reliability:ActionFailure(issue.blockingQuestId or issue.targetQuestId or 0, issue.reasonCode, "bridge")
+    end
 
     local rxp = addon.Adapter.rxp
     local bridgeSteps = {}
+    local usedIds, actionTasks = {}, {}
     local ICON = "|TInterface/AddOns/GuideWeaver/Media/icon.png:13:13:0:0|t"
 
-    -- 1. Consolidated `.abandon` step for outleveled dead-end filler quests still in log
-    if #eval.abandonList > 0 then
-        local abStep = {
-            title = ICON .. " |cffffaa44Bridge: Drop Filler|r",
-            elements = {},
-            stepId = 0x4D000001,
-            rxpbq = { questId = eval.abandonList[1].questId, stage = "abandon" },
-            rxpbqBridge = true,
-        }
-        local lines = {
-            fmt(">>Clean up %d outleveled quest%s not needed in |cffffd100%s|r:",
-                #eval.abandonList, #eval.abandonList == 1 and "" or "s", eval.targetInfo.displayName),
-        }
-        for _, item in ipairs(eval.abandonList) do
-            tinsert(lines, fmt(".abandon %d >> Abandon %s", item.questId, item.name))
-        end
-        for _, l in ipairs(lines) do
-            pcall(rxp.ParseLine, l, abStep, rxp.functions)
-        end
-        if #abStep.elements > 0 then
-            tinsert(bridgeSteps, abStep)
-        end
-    end
-
+    -- Quest cleanup is a separate, explicit review action; never a bridge step.
     -- 2. Missed `.fp` Flight Path steps
-    for fpIdx, fp in ipairs(eval.missedFPs) do
+    for fpIdx, fp in ipairs(br.includeExtras and eval.missedFPs or {}) do
         local fpCopy = {
             title = ICON .. " |cff66ddffBridge: Grab Flight Path|r",
             elements = {},
@@ -582,17 +645,29 @@ function ChapterBridge:BuildBridgeGuideSteps(processedGuide, startStep, stepCoor
 
     -- 3. Must-finish turn-ins & next-guide prerequisites
     local cursorLoc = (stepCoords and stepCoords[startStep]) or nil
-    for _, wq in ipairs(eval.wrapUpQuests) do
-        local tasks = addon.ChainResolver:BuildQuestStageTasks(wq.questId, cursorLoc, {}, 9999, wq.includeTurnin)
+    local selected = {}
+    for _, wq in ipairs(eval.requiredQuests or {}) do selected[#selected+1] = wq end
+    for _, wq in ipairs(eval.departureTurnins or {}) do selected[#selected+1] = wq end
+    if br.includeExtras then
+        for _, wq in ipairs(eval.optionalQuests or {}) do selected[#selected+1] = wq end
+    end
+    selected = self:OrderBridgeQuests(selected, cursorLoc)
+    for _, wq in ipairs(selected) do
+        local tasks, taskError = addon.ChainResolver:BuildQuestStageTasks(wq.questId, cursorLoc, {}, 9999, wq.includeTurnin)
+        if not tasks then return addon.Reliability:ActionFailure(wq.questId, taskError, "bridge") end
         if tasks and #tasks > 0 then
             local pseudoCand = {
                 targetQuestId = wq.questId,
                 targetQuestName = eval.targetInfo.displayName,
                 isLookahead = true,
+                isBridge = true,
+                isCompletedTurnin = wq.kind == "READY_TURNIN",
             }
             for _, t in ipairs(tasks) do
                 if t.loc then cursorLoc = t.loc end
-                local stList = addon.StepSynthesizer:SynthesizeStepsForTask(t, pseudoCand, processedGuide)
+                actionTasks[#actionTasks+1] = t
+                local stList, code = addon.Reliability:BuildActionStage(t, pseudoCand, processedGuide, usedIds)
+                if not stList then return addon.Reliability:ActionFailure(wq.questId, code, "bridge") end
                 for _, st in ipairs(stList) do
                     st.title = ICON .. " |cff55ffaaBridge Wrap-Up|r"
                     st.rxpbqBridge = true
@@ -604,7 +679,9 @@ function ChapterBridge:BuildBridgeGuideSteps(processedGuide, startStep, stepCoor
 
     -- 4. Final Auto-Advance Step into `<TargetGuide>`!
     local nextSpec = fmt("%s\\%s", eval.targetInfo.group or processedGuide.group or "", eval.targetInfo.name)
-    processedGuide.next = nextSpec
+    if not addon.Reliability:CheckActionLog(actionTasks) then
+        return addon.Reliability:ActionFailure(0, "quest_log_full", "bridge")
+    end
 
     local finStep = {
         title = ICON .. " |cff33ff99>> Advance to Next Guide|r",
@@ -617,9 +694,10 @@ function ChapterBridge:BuildBridgeGuideSteps(processedGuide, startStep, stepCoor
         fmt(">>Wrap-up complete! Ready for |cffffd100%s|r.", eval.targetInfo.displayName),
         fmt(".next %s", nextSpec),
     }
-    for _, l in ipairs(finLines) do
-        pcall(rxp.ParseLine, l, finStep, rxp.functions)
+    if not addon.StepSynthesizer:CompileLines(rxp, processedGuide, finLines, finStep) then
+        return addon.Reliability:ActionFailure(0, "parser_failed", "bridge")
     end
+    processedGuide.next = nextSpec
     if #finStep.elements == 0 then
         tinsert(finStep.elements, {
             text = fmt("Bridge complete: load %s", eval.targetInfo.displayName),
