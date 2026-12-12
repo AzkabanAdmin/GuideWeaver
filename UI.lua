@@ -2431,7 +2431,8 @@ function addon:BindWovenNoteRow(row)
     end
     if not button then
         button = _G.CreateFrame("Button", nil, row)
-        button:SetAllPoints(row)
+        button:SetSize(16, 16)
+        button:SetPoint("LEFT", row.text or row, "LEFT", 0, 0)
         button:SetFrameLevel(row:GetFrameLevel() + 4)
         button:SetScript("OnEnter", function(owner)
             local note = row.element

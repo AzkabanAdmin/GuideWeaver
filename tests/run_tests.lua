@@ -920,11 +920,11 @@ RunTest("Woven steps carry chain-link badge in step.title and step-list visible 
             assert(st.title and (st.title:find("Woven Step") or st.title:find("Woven Hub Step")), "Expected Woven Step title badge on injected step")
             local foundVisibleNote = false
             for _, el in ipairs(st.elements) do
-                if el.rxpbqNote and el.hideTooltip == false and el.text:find("GuideWeaver/Media/icon%.png") then
+                if el.rxpbqNote and el.hideTooltip == false and el.text:find("GossipFrame/ActiveQuestIcon:12:12",1,true) then
                     foundVisibleNote = true
                 end
             end
-            assert(foundVisibleNote, "Expected chain-link icon note visible in scrollable step list")
+            assert(foundVisibleNote, "Expected compact question icon visible in scrollable step list")
             checkedWoven = true
         end
     end

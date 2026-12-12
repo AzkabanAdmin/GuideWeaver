@@ -54,10 +54,78 @@ local function BuildSubtleStepNote(task, candidate)
     end
 end
 
-local function AppendVisibleNoteElement(step, noteLine, task, candidate)
+local WOVEN_HELP_ICON = "|TInterface/GossipFrame/ActiveQuestIcon:12:12|t"
+local STAGE_LABELS = {accept="Pick up", complete="Objectives", turnin="Turn in"}
+
+local function StepLocation(step)
+    for _, element in ipairs(step and step.elements or {}) do
+        if (element.tag == "goto" or element.tag == "groundgoto" or element.tag == "flygoto")
+            and element.x and element.y then
+            return {uiMapId=element.zone or element.map, x=element.x, y=element.y}
+        end
+    end
+end
+
+local function FormatLocation(location, name)
+    if not location then return "Location unavailable" end
+    if location.kind == "item_in_bags" then return "In your bags: " .. (location.itemName or "Quest item") end
+    local zone = addon.Adapter:GetZoneName(location.areaId, location.uiMapId) or "Unknown zone"
+    local coords = location.x and location.y and fmt(" (%.1f, %.1f)", location.x, location.y) or " (coordinates unavailable)"
+    local actor = name or location.name
+    return (actor and (actor .. ": ") or "") .. zone .. coords
+end
+
+local function AppendLocations(lines, step, task, candidate, guide)
+    local authored = not candidate.isCompletedTurnin and addon.GuideStepIndex
+        and addon.GuideStepIndex:GetAuthoredStages(task.questId, guide and guide.group)
+    local function stage_locations(stage_task, current)
+        local locations, seen = {}, {}
+        local function add(location, name)
+            if not location then return end
+            local text = FormatLocation(location, name)
+            if not seen[text] then seen[text]=true locations[#locations+1]=text end
+        end
+        local current_location = current and StepLocation(step)
+        local actor_location = stage_task.stage == "turnin" and addon.Adapter:ResolveFinisherInfo(stage_task.questId, stage_task.loc)
+            or (stage_task.stage == "accept" and stage_task.loc)
+        if stage_task.stage == "accept" and stage_task.loc and stage_task.loc.kind == "item_in_bags" then
+            add(stage_task.loc)
+        elseif current_location then
+            local objective = stage_task.stage == "complete" and (stage_task.objectives or {})[1]
+            add(current_location, (actor_location and actor_location.name) or (objective and objective.name))
+        elseif authored then
+            local templates = stage_task.stage == "complete" and authored.complete or {authored[stage_task.stage]}
+            for _, template in ipairs(templates or {}) do add(StepLocation(template), actor_location and actor_location.name) end
+        end
+        if stage_task.stage == "complete" then
+            for _, objective in ipairs(stage_task.objectives or {}) do add(objective.loc, objective.name) end
+        elseif #locations == 0 then
+            -- Turn-in tasks can inherit the previous route point when Questie
+            -- has no finisher. Resolve the actual finisher instead of labeling
+            -- that inherited point as the turn-in location.
+            add(actor_location)
+        end
+        return #locations > 0 and table.concat(locations, "; ") or "Location unavailable"
+    end
+    local quest = addon.Adapter:GetQuestData(task.questId)
+    local location_lines = {"Locations for " .. (task.questName or (quest and quest.name) or "this quest") .. ":"}
+    location_lines[#location_lines+1] = (STAGE_LABELS[task.stage] or "This step") .. " (this step): " .. stage_locations(task, true)
+    local shown = {[task.stage]=true}
+    for _, other in ipairs(candidate.tasks or {}) do
+        if other.questId == task.questId and not shown[other.stage] then
+            shown[other.stage] = true
+            location_lines[#location_lines+1] = (STAGE_LABELS[other.stage] or other.stage) .. ": " .. stage_locations(other, false)
+        end
+    end
+    lines[#lines+1] = table.concat(location_lines, "\n")
+end
+
+local function AppendVisibleNoteElement(step, noteLine, task, candidate, guide)
     if not noteLine then return end
-    local lines = {"Why this weave?", noteLine}
-    if candidate.reason then lines[#lines+1] = candidate.reason end
+    local lines = {"Why this weave?"}
+    AppendLocations(lines, step, task, candidate, guide)
+    lines[#lines+1] = "Why: " .. noteLine
+    if candidate.reason then lines[#lines+1] = "Route: " .. candidate.reason end
     if candidate.payoff and candidate.payoff.summaryText then lines[#lines+1] = "Payoff: " .. candidate.payoff.summaryText end
     local names, seen = {}, {}
     for _, quest_id in ipairs(candidate.chainQuestIds or {task.questId}) do
@@ -71,9 +139,9 @@ local function AppendVisibleNoteElement(step, noteLine, task, candidate)
     if #(candidate.chainQuestIds or {}) > 6 then names[#names+1] = "..." end
     if not seen[candidate.targetQuestId] and candidate.targetQuestName then names[#names+1] = candidate.targetQuestName end
     if #names > 0 then lines[#lines+1] = "Chain: " .. table.concat(names, " -> ") end
-    lines[#lines+1] = "Click this note to view the full chain and rewards."
+    lines[#lines+1] = "Click ? to view the full chain and rewards."
     tinsert(step.elements, {
-        text = noteLine .. " |cff66ccff[View chain]|r",
+        text = WOVEN_HELP_ICON,
         tooltip = table.concat(lines, "\n\n"),
         rxpbqChainQuestId = candidate.targetQuestId or task.questId,
         textOnly = true,
@@ -184,7 +252,7 @@ local function BuildStepFromAuthoredTemplate(rxp, tmpl, step, noteLine, guide, t
         end
     end
 
-    AppendVisibleNoteElement(step, noteLine, task, candidate)
+    AppendVisibleNoteElement(step, noteLine, task, candidate, guide)
 end
 
 local function FormatGotoLine(loc)
@@ -347,7 +415,7 @@ function StepSynthesizer:SynthesizeStepsForTask(task, candidate, guide)
         },
     }
     if not CompileDslLinesToStep(rxp, guide, lines, step) then return {}, "parser_failed" end
-    AppendVisibleNoteElement(step, noteLine, task, candidate)
+    AppendVisibleNoteElement(step, noteLine, task, candidate, guide)
 
     if #step.elements > 0 then
         tinsert(results, step)

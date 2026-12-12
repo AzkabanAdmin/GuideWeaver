@@ -47,7 +47,9 @@ return function(T)
             for _,element in ipairs(step.elements) do
                 if element.rxpbqNote and element.rxpbqChainQuestId==1002 then
                     found=true
-                    assert(element.text:find("[View chain]",1,true))
+                    assert(element.text=="|TInterface/GossipFrame/ActiveQuestIcon:12:12|t")
+                    assert(element.tooltip:find("Locations for",1,true) and element.tooltip:find("(this step):",1,true))
+                    assert(element.tooltip:find("Why:",1,true))
                     assert(element.tooltip:find("Why this weave?",1,true) and element.tooltip:find("Chain:",1,true))
                     assert(element.tooltip:find(T.quests[1002].name,1,true))
                     local reason
@@ -77,6 +79,52 @@ return function(T)
         end
         assert(count==2 and targets[1002] and targets[2002],"Hub notes lost or duplicated a chain")
     end)
+    isolated("Woven hover shows actual pickup, objective and turn-in locations before the reason", function()
+        local zone,authored=BQ.Adapter.GetZoneName,BQ.GuideStepIndex.GetAuthoredStages
+        BQ.Adapter.GetZoneName=function() return "Dun Morogh" end
+        BQ.GuideStepIndex.GetAuthoredStages=function() return nil end
+        local tasks=BQ.ChainResolver:BuildQuestStageTasks(1001,{uiMapId=1426,x=10,y=10,wx=200,wy=200,instance=0},{},999,true)
+        assert(tasks and #tasks==3)
+        local candidate={targetQuestId=1002,targetQuestName=T.quests[1002].name,tasks=tasks,chainQuestIds={1001},reason="Required before the next guide quest"}
+        local steps=BQ.StepSynthesizer:SynthesizeStepsForTask(tasks[1],candidate,{group="UX"})
+        local note
+        for _,element in ipairs(steps[1].elements) do if element.rxpbqNote then note=element end end
+        assert(note)
+        assert(note.tooltip:find("Pick up (this step): Captain Belgrum: Dun Morogh (10.0, 10.0)",1,true))
+        assert(note.tooltip:find("Objectives:",1,true) and note.tooltip:find("(25.0, 10.0)",1,true))
+        assert(note.tooltip:find("Turn in: Captain Belgrum: Dun Morogh (10.0, 10.0)",1,true))
+        assert(note.tooltip:find("Locations for",1,true)<note.tooltip:find("Why:",1,true))
+        assert(note.tooltip:find(candidate.reason,1,true))
+        BQ.Adapter.GetZoneName,BQ.GuideStepIndex.GetAuthoredStages=zone,authored
+    end)
+    isolated("Authored hover locations use the actual instruction and do not invent locations from the previous stop", function()
+        local zone,authored=BQ.Adapter.GetZoneName,BQ.GuideStepIndex.GetAuthoredStages
+        local id=989997
+        local old=T.quests[id]
+        T.quests[id]={name="Authored destination",requiredLevel=1,questLevel=25,finishedBy={{999999}}}
+        BQ.Adapter:InvalidateCache()
+        BQ.Adapter.GetZoneName=function() return "Dun Morogh" end
+        BQ.GuideStepIndex.GetAuthoredStages=function(_,quest_id)
+            if quest_id==id then return {
+                turnin=T.MakeStep(19701,{".goto 1426,50,10",".turnin "..id.." >> Deliver"}),
+                complete={T.MakeStep(19702,{".complete "..id..",1"})},
+            } end
+        end
+        local task={questId=id,questName="Authored destination",stage="turnin",loc={uiMapId=1426,x=10,y=10,name="Previous NPC"}}
+        local candidate={targetQuestId=id,targetQuestName=task.questName,tasks={task},reason="Missing guide preparation"}
+        local steps=BQ.StepSynthesizer:SynthesizeStepsForTask(task,candidate,{group="UX"})
+        local note
+        for _,element in ipairs(steps[1].elements) do if element.rxpbqNote then note=element end end
+        assert(note.tooltip:find("Turn in (this step): Dun Morogh (50.0, 10.0)",1,true))
+        assert(not note.tooltip:find("Previous NPC",1,true) and not note.tooltip:find("(10.0, 10.0)",1,true))
+        task.stage="complete" task.objectives={} task.objIndices={1}
+        steps=BQ.StepSynthesizer:SynthesizeStepsForTask(task,candidate,{group="UX"})
+        for _,element in ipairs(steps[1].elements) do if element.rxpbqNote then note=element end end
+        assert(note.tooltip:find("Objectives (this step): Location unavailable",1,true))
+        T.quests[id]=old
+        BQ.Adapter.GetZoneName,BQ.GuideStepIndex.GetAuthoredStages=zone,authored
+        BQ.Adapter:InvalidateCache()
+    end)
     isolated("Woven note hover and click reuse the chain viewer without leaking onto recycled quest rows", function()
         local create,tooltip,open=_G.CreateFrame,_G.GameTooltip,BQ.OpenChainLootWindow
         local owner,shown,selected,lines=nil,false,nil,{}
@@ -93,6 +141,7 @@ return function(T)
         BQ:BindWovenNoteRow(row)
         local button=row.guideWeaverNoteButton
         assert(button and button:IsShown())
+        assert(button.width==16 and button.height==16,"Hover/click target must stay compact")
         button.scripts.OnEnter(button)
         assert(shown and lines[1]==row.element.tooltip)
         button.scripts.OnClick()
