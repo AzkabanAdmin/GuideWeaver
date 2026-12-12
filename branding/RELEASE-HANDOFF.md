@@ -4,7 +4,11 @@
 
 The user authorized publishing the latest dismissal and UI fixes to CurseForge through GitHub. TOC/runtime version and release notes are **1.4.3**. All **121 offline suites pass**. The local ZIP has 16 runtime/media files, each hash-verified against source. Artifact: `dist/GuideWeaver-v1.4.3.zip`. Notes: [releases/v1.4.3.md](releases/v1.4.3.md).
 
-Publication is in progress. Verify the tag workflow before retrying an upload. Visual placement/frame pacing still need in-game verification, as stated in the release notes.
+- Release commit: `9d106a5ee84aca92e5102a53ee75e6b1a0bb434e`; annotated tag `v1.4.3`.
+- [GitHub release](https://github.com/AzkabanAdmin/GuideWeaver/releases/tag/v1.4.3) is published. [Actions run 48996131608](https://github.com/AzkabanAdmin/GuideWeaver/actions/runs/48996131608) succeeded. Logs show version validation, upload to CurseForge project **1857293**, and `Success!`.
+- Published release notes match CHANGELOG.md. Downloaded ZIP digest matches GitHub's SHA-256. All 16 runtime/media files match tagged source after normalizing text line endings; no development files are included.
+- Local WoW installation metadata was updated to 1.4.3; all 16 source/installed SHA-256 hashes match. SavedVariables and upstream addon files were not changed.
+- CurseForge upload acceptance is verified; public moderation status is unverified. Do not repeat a successful upload to check moderation. Visual placement/frame pacing also remain to verify in game, as stated in the release notes.
 
 ## v1.4.2 - December 11, 2026
 

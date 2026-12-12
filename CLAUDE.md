@@ -8,7 +8,7 @@ Suggestions have a bright, drawn × with a 26px click target and native confirma
 
 Blue ? help attaches to each actual quest paragraph at its top right, including merged hubs and authored substeps. Native V1/V2 layout reserves text space; no standalone yellow row remains. Hover explains locations/reasons; click opens Chain & Loot. Drawer rows reset every child control before reuse; saved notices wrap and size to their text.
 
-Routine events remain lightweight; discovery waits for major events or explicit Refresh. Version 1.4.3 includes the dismissal/layout follow-ups; publication authorized December 12. See RELEASE-HANDOFF.md for results.
+Routine events remain lightweight; discovery waits for major events or explicit Refresh. Version 1.4.3 is published on GitHub; CurseForge upload acceptance is verified. See RELEASE-HANDOFF.md.
 
 ## Open verification
 

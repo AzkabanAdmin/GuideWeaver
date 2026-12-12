@@ -1,6 +1,6 @@
 # Reliability and UX build handoff: v1.4.1
 
-Updated December 11, 2026 (America/Phoenix).
+Updated December 12, 2026 (America/Phoenix).
 
 ## State and boundaries
 
@@ -11,7 +11,7 @@ This is a copied installation, not a junction to the repository. Runtime files m
 
 ## December 11 local changes: manual checkoffs and smoother refreshes
 
-This work is packaged as version 1.4.2. The user authorized publishing through GitHub on December 11; see [RELEASE-HANDOFF.md](RELEASE-HANDOFF.md) for verified publication results.
+The earlier December 11 work shipped as version 1.4.2; the dismissal/layout follow-up shipped as 1.4.3 on December 12. See [RELEASE-HANDOFF.md](RELEASE-HANDOFF.md) for verified publication results.
 
 The latest dismissal/layout follow-up is packaged as **1.4.3**, with publication authorized December 12. See RELEASE-HANDOFF.md for results. Bright × controls use 18px drawn strokes, a 26px click target and coral hover feedback; action/title spacing reserves room for them. They show a native Dismiss / Keep warning for quest, class-chain, dungeon, bridge, saved-return and optional-flight-path suggestions. Dismissal removes queued work and persists; Restore is under **Dismissed / Not added**. Class chains save one deduped group (up to 64 quest IDs; bounded label) with numeric member aliases in the existing ignoredQuests map. Restore from any member clears the group. Old boolean choices still work. Dismissing required Bridge preparation prevents automatic advancement rather than pretending the prerequisite is satisfied. Dismissing optional cleanup never abandons a quest.
 
