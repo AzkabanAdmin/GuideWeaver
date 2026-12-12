@@ -29,7 +29,7 @@ Whether you outlevel a chapter after running dungeons with friends, unlock multi
 
 ## Local Development & Multi-Computer Setup
 
-**v1.4.2** separates lightweight quest-status updates from major-event route discovery, preserves manual checkoffs, and adds compact question-icon tooltips with locations, weave reasons and a click to view the chain. See [release notes](CHANGELOG.md) and the [implementation and test checklist](branding/LOCAL-TEST-HANDOFF.md). Use `/gw diagnose` for refresh timings and troubleshooting.
+**v1.4.3** adds larger dismiss controls with confirmation warnings, persistent class-chain dismissal and Restore, blue help beside each quest paragraph, and cleaner saved-return rows. Lightweight quest-status updates remain in place. See [release notes](CHANGELOG.md) and the [implementation and test checklist](branding/LOCAL-TEST-HANDOFF.md). Use `/gw diagnose` for refresh timings and troubleshooting.
 
 Run `./scripts/link-addon.ps1` in PowerShell to create a directory junction from your WoW `Interface\AddOns\GuideWeaver` folder to this repository, then restart WoW once (or `/reload` on subsequent edits). Run `./scripts/run-tests.ps1` to execute the offline test suite (`89` test suites).
 
