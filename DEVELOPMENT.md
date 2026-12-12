@@ -42,7 +42,7 @@ You can validate all routing, chain resolution, payoff scanning, and RXP step sy
 .\scripts\run-tests.ps1
 ```
 
-`scripts/run-tests.ps1` automatically finds `lua`, `luajit`, or VS Code's bundled `lua-language-server.exe` runtime and executes `tests/run_tests.lua` (105 offline test suites mocking `RXPGuides`, `QuestieDB`, `QuestXP`, `ZoneDB`, and `HereBeDragons-2.0`).
+`scripts/run-tests.ps1` automatically finds `lua`, `luajit`, or VS Code's bundled `lua-language-server.exe` runtime and executes `tests/run_tests.lua` (113 offline test suites mocking `RXPGuides`, `QuestieDB`, `QuestXP`, `ZoneDB`, and `HereBeDragons-2.0`). The performance fixture checks heavy-work call counts under a 100-event burst and verifies index budget boundaries. `/gw diagnose` records actual in-game light/full refresh counts and last elapsed milliseconds; offline execution does not measure WoW frame pacing.
 
 ---
 
@@ -56,7 +56,7 @@ Files load in the exact order listed in `GuideWeaver.toc`:
 | `Settings.lua` | `AceConfig-3.0` options panel in Blizzard AddOn Settings (`GuideWeaver`) and `/gw config`. |
 | `Reliability.lua` | Structured failure explanations, bounded diagnostic copy window, stable additional-step IDs, native progress tracking, anchors, and guarded resume/return behavior. Loads immediately after Core. |
 | `GuideStepIndex.lua` | Lazily indexes `.accept` / `.complete` / `.turnin` steps from other installed RXP guides in memory, isolating single-quest elements out of shared multi-quest hub steps so RXP's custom hints (gossip, items, auras) can be reused. |
-| `PayoffAnalyzer.lua` | Builds a non-blocking reverse prerequisite & quest-reward index over `QuestieDB` (`2,000` IDs/tick) and traces up to 10 hops ahead to find cumulative chain XP, Dungeon finales, Class quests, Rare/Epic rewards, RXP `ItemUpgrades` stat upgrades, bags, and spells. |
+| `PayoffAnalyzer.lua` | Builds the reverse prerequisite/reward index in slices capped at 100 entries with a 1.5ms elapsed-work target checked between entries. Index work pauses outside five-second guide-load windows or taxi flight and during combat. Traces downstream XP, dungeon/class quests, gear, bags and spells. |
 | `ChainResolver.lua` | Scans `currentGuide.steps[currentStep..N]`, `#next` lookahead guides, and queued Dungeon Prep targets to find missing pickups, recursive `preQuestSingle` (OR) / `preQuestGroup` (AND) chains, party sync matches, and opportunistic breadcrumbs. |
 | `DungeonPrep.lua` | Scans Classic & custom Forever dungeon quests via `QuestieDB` + `ZoneDB`, audits missing outdoor prerequisite chains, and manages the 1-click Dungeon Prep route queue. |
 | `ExcursionManager.lua` | Scans newly unlocked Class / Power-Spike chains, traces multi-part doable stages end-to-end, powers `Go Now ↩` immediate excursions + Optimal Return `.goto` steps back to `anchorStepId`, and supports `Weave Later` deferral. |

@@ -3,16 +3,16 @@ return function(T)
     local function isolated(name, fn)
         T.RunTest(name, function()
             local char, report, timers, time = BQ.charDb.char, BQ.lastReport, _G.C_Timer, _G.GetTime
-            local source, interaction = BQ.scanGuideSource, BQ.questInteractionOpen
-            BQ.scanGuideSource, BQ.questInteractionOpen = nil, nil
+            local interaction = BQ.questInteractionOpen
+            BQ.questInteractionOpen = nil
             local reload, scan = BQ.RequestGuideReload, BQ.RequestAutomaticScan
             BQ.charDb.char = {ignoredQuests={},forcedQuests={},dismissedAlerts={}}
-            BQ.automaticScanScheduled, BQ.refreshTemplatesPending = nil, nil
+            BQ.automaticScanScheduled, BQ.refreshTemplatesPending, BQ.majorScanPending = nil, nil, nil
             fn()
             BQ.charDb.char, BQ.lastReport, _G.C_Timer, _G.GetTime = char, report, timers, time
-            BQ.scanGuideSource, BQ.questInteractionOpen = source, interaction
+            BQ.questInteractionOpen = interaction
             BQ.RequestGuideReload, BQ.RequestAutomaticScan = reload, scan
-            BQ.automaticScanScheduled, BQ.refreshTemplatesPending = nil, nil
+            BQ.automaticScanScheduled, BQ.refreshTemplatesPending, BQ.majorScanPending = nil, nil, nil
         end)
     end
     isolated("Every unresolved card supports Ignore and Restore without abandoning a quest", function()
@@ -203,7 +203,7 @@ return function(T)
         assert(count==0 and #callbacks==3,"The open turn-in window must not be rebuilt")
         T.events.QUEST_FINISHED()
         now=2.5 callbacks[3][2]()
-        assert(count==1 and not BQ.automaticScanScheduled)
+        assert(count==0 and BQ.routeScanPending and not BQ.automaticScanScheduled)
     end)
     isolated("Manual quest checkoff survives rebuilds and Restore resumes weaving", function()
         local g={key="UX||Manual skip",name="Manual skip",group="UX",steps={
@@ -297,23 +297,22 @@ return function(T)
         assert(R.notice:find("Restore",1,true))
         R.notice=notice
     end)
-    isolated("Unchanged automatic routes preserve live step objects and manual element state", function()
+    isolated("Minor updates preserve live step objects even when new route instructions are waiting", function()
         local oldGuide,oldSource=rxp.currentGuide,rxp.currentGuideSource
         local g={key="UX||Stable route",name="Stable route",group="UX",steps={T.MakeStep(19910,{">>Travel"})}}
         rxp.currentGuide=nil
         rxp.currentGuide=rxp.ProcessGuideTable(g)
-        BQ.scanGuideSource=g
         local current=rxp.currentGuide
         current.steps[1].elements[1].skip=true
         current.steps[1].elements[1].text="Live progress text set by RXP"
         local reloads=0
         BQ.RequestGuideReload=function() reloads=reloads+1 end
-        BQ:RefreshAutomaticRoute()
-        BQ:RefreshAutomaticRoute()
+        BQ:RefreshLightweightState()
+        BQ:RefreshLightweightState()
         assert(reloads==0 and rxp.currentGuide==current and current.steps[1].elements[1].skip)
         g.steps[1].elements[1].text="A changed instruction"
-        BQ:RefreshAutomaticRoute()
-        assert(reloads==1,"A real instruction change must still reload")
+        BQ:RefreshLightweightState()
+        assert(reloads==0 and BQ.routeScanPending,"Even a changed plan must wait for a major event")
         rxp.currentGuide,rxp.currentGuideSource=oldGuide,oldSource
     end)
     isolated("Guide reload saves do not schedule another automatic rebuild", function()
@@ -347,12 +346,12 @@ return function(T)
     end)
     isolated("All quest changes and world/zone changes are automatically observed", function()
         local reasons={}
-        BQ.RequestAutomaticScan=function(_,reason,templates) reasons[#reasons+1]={reason,templates} end
+        BQ.RequestAutomaticScan=function(_,reason,templates,major) reasons[#reasons+1]={reason,templates,major} end
         for _,event in ipairs({"QUEST_ACCEPTED","QUEST_REMOVED","QUEST_TURNED_IN","PLAYER_ENTERING_WORLD","ZONE_CHANGED_NEW_AREA"}) do
             assert(T.events[event],event.." has no listener")
             T.events[event](event,1,999999)
         end
-        assert(#reasons==5 and reasons[4][2]==true)
+        assert(#reasons==5 and reasons[4][3] and reasons[5][3] and not reasons[1][3])
     end)
     isolated("Login retries readiness and movement checks use world yards, not zone percentages", function()
         local after,tick,reasons={},nil,{}
@@ -371,13 +370,13 @@ return function(T)
         BQ.Adapter.GetPlayerRoutePosition=function() return pos end
         BQ.lastRouteScanPosition=nil
         BQ:StartAutomaticScanning()
-        assert(#after==3 and after[1][1]==2 and after[3][1]==15)
+        assert(#after==1 and after[1][1]==2)
         for _,entry in ipairs(after) do entry[2]() end
-        assert(#reasons==3 and reasons[3][2])
-        tick() assert(#reasons==4)
-        tick() assert(#reasons==4,"Standing still must not repeatedly rebuild")
+        assert(#reasons==1 and not reasons[1][2],"Readiness must not repeatedly reset static indexes")
+        tick() assert(#reasons==2)
+        tick() assert(#reasons==2,"Standing still must not repeatedly rebuild")
         pos={instance=1,wx=300,wy=0,x=50.1,y=50}
-        tick() assert(#reasons==5,"300 world yards should cause route reconsideration")
+        tick() assert(#reasons==3,"300 world yards should queue light route reconsideration")
         BQ.Adapter.GetPlayerRoutePosition,BQ.CheckQuestLogForChanges=posMethod,logMethod
         BQ.PayoffAnalyzer.indexReady=ready
         BQ.automaticScanningStarted,BQ.routeScanTicker=started,ticker
@@ -435,7 +434,7 @@ return function(T)
         P.unlocksByQuest,P.rewardsByQuest={},{}
         assert(P:EnsureReverseIndex()==false and tick)
         local timer={Cancel=function() end}
-        tick(timer) tick(timer) tick(timer)
+        for n=1,27 do tick(timer) end
         assert(P.indexReady and count==1)
         for k in pairs(P) do if saved[k]==nil then P[k]=nil end end
         for k,v in pairs(saved) do P[k]=v end

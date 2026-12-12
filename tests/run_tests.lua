@@ -1243,7 +1243,7 @@ RunTest("Power-Spike Excursion (`Go Now ↩`) chains multi-part Class Quest + Op
     assert(mockRxp.currentGuide.steps[lastSetStepArg].stepId == 103, "Expected RXP SetStep restored directly onto anchor stepId 103")
 end)
 
-RunTest("Mid-session auto-sync discovers untracked quest changes as well as tracked prerequisites", function()
+RunTest("Minor quest events update cached status and zoning triggers the full route update", function()
     mockRxp.currentGuideSource = testGuide
     mockRxp.currentGuide = mockRxp.ProcessGuideTable(testGuide)
 
@@ -1255,17 +1255,16 @@ RunTest("Mid-session auto-sync discovers untracked quest changes as well as trac
     end
 
     assert(registeredEvents["QUEST_ACCEPTED"], "Expected QUEST_ACCEPTED listener registered")
-    BQ.scanGuideSource = testGuide
     local priorReport = BQ.lastReport
-    -- Unrelated quest still triggers analysis, but an identical route stays put.
     registeredEvents["QUEST_ACCEPTED"]("QUEST_ACCEPTED", 1, 99999)
-    assert(BQ.lastReport ~= priorReport, "An untracked quest must trigger analysis")
-    assert(reloadCount == 0, "An unchanged route must not rebuild the guide window")
+    assert(BQ.lastReport == priorReport and BQ.routeScanPending, "Small events must keep the cached plan")
+    assert(reloadCount == 0, "Quest changes must not rebuild the guide window")
 
-    -- Tracked prerequisite quest #1001 -> MUST reload cleanly!
     activeQuests[1001] = true
     registeredEvents["QUEST_ACCEPTED"]("QUEST_ACCEPTED", 1, 1001)
-    assert(reloadCount == 1, "A changed route must still refresh")
+    assert(reloadCount == 0, "Tracked quest changes must also remain light")
+    registeredEvents["ZONE_CHANGED_NEW_AREA"]()
+    assert(reloadCount == 1 and not BQ.routeScanPending, "Zoning must apply the pending route in one reload")
     activeQuests[1001] = nil
 
     mockRxp.ReloadGuide = origReload
@@ -1841,5 +1840,8 @@ assert(loadfile("tests/feedback_tests.lua"))()({
 assert(loadfile("tests/ux_tests.lua"))()({
     BQ=BQ, RunTest=RunTest, rxp=mockRxp, MakeStep=MakeStep, quests=MOCK_QUESTS,
     active=activeQuests, complete=completeObjectives, events=registeredEvents,
+})
+assert(loadfile("tests/performance_tests.lua"))()({
+    BQ=BQ, RunTest=RunTest, rxp=mockRxp, active=activeQuests, complete=completeObjectives, completed=completedQuests, events=registeredEvents,
 })
 print(string.format("\nALL %d TEST SUITES PASSED SUCCESSFULLY!", passed))

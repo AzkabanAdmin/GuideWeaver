@@ -49,8 +49,8 @@ function PayoffAnalyzer:ResetIndex()
 end
 
 -- Builds reverse prerequisite (`unlocksByQuest`) and quest item reward (`rewardsByQuest`)
--- lookup tables. Runs synchronously in <1ms on small DBs and incrementally via coroutine
--- slices on full 25k-item live DBs so login never stutters.
+-- lookup tables. Small databases index during full route loads; live databases
+-- use bounded timer slices, checking elapsed work between entries.
 function PayoffAnalyzer:EnsureReverseIndex()
     if self.indexReady or self.indexStarted then
         return self.indexReady
@@ -93,7 +93,7 @@ function PayoffAnalyzer:EnsureReverseIndex()
     local queryQuest = qdb.QueryQuestSingle
     local queryItem = qdb.QueryItemSingle
 
-    local function indexQuestSlice(startIdx, stopIdx)
+    local function indexQuestSlice(startIdx, stopIdx, deadline)
         if not questIds or type(queryQuest) ~= "function" then return end
         for i = startIdx, math.min(stopIdx, #questIds) do
             local qid = questIds[i]
@@ -119,10 +119,12 @@ function PayoffAnalyzer:EnsureReverseIndex()
                     AddUnique(list, qid)
                 end
             end
+            if deadline and _G.debugprofilestop() >= deadline then return i+1 end
         end
+        return stopIdx+1
     end
 
-    local function indexItemSlice(startIdx, stopIdx)
+    local function indexItemSlice(startIdx, stopIdx, deadline)
         if not itemIds or type(queryItem) ~= "function" then return end
         for i = startIdx, math.min(stopIdx, #itemIds) do
             local itemId = itemIds[i]
@@ -137,7 +139,9 @@ function PayoffAnalyzer:EnsureReverseIndex()
                     AddUnique(list, itemId)
                 end
             end
+            if deadline and _G.debugprofilestop() >= deadline then return i+1 end
         end
+        return stopIdx+1
     end
 
     local totalWork = (questIds and #questIds or 0) + (itemIds and #itemIds or 0)
@@ -150,30 +154,30 @@ function PayoffAnalyzer:EnsureReverseIndex()
         return true
     end
 
-    -- Large live DBs: slice 2000 entries per tick (~0.8ms/frame) so gameplay stays silky smooth
+    -- Bound both entry count and elapsed work. Database query costs vary by
+    -- client; a fixed 2000-entry batch is not a frame-time guarantee.
     local qCursor = 1
     local iCursor = 1
     local qLen = questIds and #questIds or 0
     local iLen = itemIds and #itemIds or 0
-    local BATCH = 2000
+    local BATCH = 100
 
     self.indexTicker = _G.C_Timer.NewTicker(0.03, function(ticker)
+        if _G.InCombatLockdown and _G.InCombatLockdown() then return end
+        local flying = _G.UnitOnTaxi and _G.UnitOnTaxi("player")
+        if addon.indexWorkUntil and _G.GetTime and _G.GetTime() > addon.indexWorkUntil and not flying then return end
+        local deadline = _G.debugprofilestop and (_G.debugprofilestop() + 1.5)
         if qCursor <= qLen then
-            indexQuestSlice(qCursor, qCursor + BATCH - 1)
-            qCursor = qCursor + BATCH
+            qCursor = indexQuestSlice(qCursor, math.min(qLen, qCursor + BATCH - 1), deadline) or (qLen+1)
         elseif iCursor <= iLen then
-            indexItemSlice(iCursor, iCursor + BATCH - 1)
-            iCursor = iCursor + BATCH
+            iCursor = indexItemSlice(iCursor, math.min(iLen, iCursor + BATCH - 1), deadline) or (iLen+1)
         else
             ticker:Cancel()
             self.indexReady = true
             self:ResetCache()
             addon:Debug("PayoffAnalyzer reverse index ready (%d quests, %d items).", qLen, iLen)
-            -- Refresh active guide & any open inspector once reverse item/chain index completes
+            -- Mark the cached plan pending; discovery waits for a major event.
             addon:RequestAutomaticScan("Quest index ready")
-            if addon.chainLootFrame and addon.chainLootFrame:IsShown() and addon.RefreshChainLootWindow then
-                addon:SafeCall("RefreshChainLootWindow", addon.RefreshChainLootWindow, addon)
-            end
         end
     end)
 

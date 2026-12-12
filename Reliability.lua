@@ -569,6 +569,9 @@ function addon:BuildDiagnosticReport()
     local _, classId = A:GetPlayerClassInfo()
     lines[#lines+1] = string.format("Character: level=%s class=%s race=%s", clean(A:GetPlayerLevel()), clean(classId), clean(raceId))
     lines[#lines+1] = "Guide: " .. clean(R:GuideKey(guide)) .. " step=" .. clean(step) .. " id=" .. clean(id)
+    local stats = self.refreshStats or {}
+    lines[#lines+1] = "Refresh: light=" .. clean(stats.lightCount) .. " lastMs=" .. clean(stats.lightMs)
+        .. " full=" .. clean(stats.fullCount) .. " lastMs=" .. clean(stats.fullMs) .. " routePending=" .. tostring(self.routeScanPending and true or false)
     local profile = self.db and self.db.profile or {}
     for _, field in ipairs({"injectionMode", "maxChainDepth", "lookaheadGuides", "maxDetourYards", "minWorthRatio", "protectQuestLogCap", "questLogReserve"}) do
         lines[#lines+1] = field .. "=" .. clean(profile[field])

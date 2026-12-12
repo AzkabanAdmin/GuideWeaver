@@ -1,6 +1,6 @@
 # Reliability and UX build handoff: v1.4.1
 
-Updated December 8, 2026 (America/Phoenix).
+Updated December 11, 2026 (America/Phoenix).
 
 ## State and boundaries
 
@@ -15,12 +15,16 @@ This working build retains runtime version 1.4.1. It has not been published as a
 
 Copied Core.lua, Injector.lua and Reliability.lua into the Forever installation above and verified all three SHA-256 hashes against the repository. Installed files matched commit `4468fad` before copying; that commit is the rollback source for these files. No SavedVariables or upstream addon files were changed.
 
-Follow-up: woven notes use a **12px question icon** with a 16px click target. Hover shows the quest's planned pickup, objectives and turn-in locations first, including NPC/target, zone and coordinates where known. The weave reason, route decision, payoff and short chain preview follow. Click the icon to open Chain & Loot. Shared hubs retain one icon per distinct chain. Unknown locations are labeled explicitly; authored step coordinates override inherited route points. All **105 offline suites pass**, including location content/fallback, distinct hub targets, hover/click and safe pooled-row reuse. StepSynthesizer.lua and UI.lua are the latest runtime files; `5325daf` is their rollback source. In-game icon placement and location readability remain to verify after `/reload`.
+Woven notes use a **12px question icon** with a 16px click target. Hover shows the quest's planned pickup, objectives and turn-in locations first, including NPC/target, zone and coordinates where known. The weave reason, route decision, payoff and short chain preview follow. Click the icon to open Chain & Loot. Shared hubs retain one icon per distinct chain. Unknown locations are explicit; authored coordinates override inherited route points. In-game icon placement and location readability remain to verify after `/reload`.
 
 - Checking an unfinished woven quest action now saves Ignore for that quest on the character. Its dependent woven chains stay suppressed until Restore. Shared hub checkoffs leave unrelated quests alone. A brief chat note shows the chain payoff when available and where to restore it. Explicit detours pause if one of their quests is ignored.
-- Automatic scans wait for 0.8 seconds of quiet after the latest event and for quest conversations to close. A planned route identical to the last installed plan does not reload RXP. Live progress text, completion and skip flags do not count as route edits. Reload-generated progress saves do not start another scan.
-- All **100 offline suites pass**, including actual prerequisite weaving before/after Ignore and Restore, modern/legacy checkbox binding, rapid event bursts and unchanged-route preservation. Installed RXP source was inspected for checkbox and reload behavior. Visual smoothness remains unverified in game.
-- In game: `/reload`, check off an unwanted woven quest, finish several other quests, and confirm it stays gone. Restore it under **Ignored / Not added** and confirm it returns when eligible. Turn in several quests in succession and watch for guide jumps after closing the conversation. Check a shared hub leaves its other quests intact.
+- The earlier unchanged-route comparison still reparsed and replanned the entire guide, and each automatic cache reset discarded dungeon/class catalogs. It reduced visible reloads without removing the costly computation. That preflight/comparison path has been removed.
+- Quest, step, inventory, level and index-readiness events now coalesce into cached live-flag/status updates. They do not parse guides, traverse chains, reset catalogs, synthesize steps, rebuild drawers or reload RXP. Existing woven progress remains native. Newly discovered opportunities wait for zoning, taxi entry, a guide load or explicit Refresh. The drawer header shows pending discovery. Item-info and combat-end events only update cached status.
+- Automatic major events reuse populated static catalogs and reload once, after quest conversations/combat. Explicit Refresh can rebuild indexes. Repeated login resets at 2/6/15 seconds are gone. RXP's quest-log preview calls bypass GuideWeaver discovery, including previews made within LoadGuide; only its actual loaded guide is augmented.
+- Reward-index work is capped at 100 entries per tick with a 1.5ms elapsed-work target checked between entries. A single slow query can exceed that target. Work pauses during combat and outside a five-second major guide-load window unless on taxi flight. Index completion queues lightweight status, not another full scan.
+- All **113 offline suites pass**. The work-count fixture sends **100 routine events against 5,000 steps**, producing **one light refresh and zero full parses/plans/reloads/catalog rebuilds**. Other cases cover cache reuse, nested RXP previews, flight entry, combat deferral, status completion and index budget/cursor preservation. This does not establish in-game frame smoothness.
+- Latest runtime files: Core.lua, Injector.lua, PayoffAnalyzer.lua, Reliability.lua and UI.lua. Their rollback source is `3d8c2c7`; compare SHA-256 hashes after copying into the installation above.
+- In game: `/reload`, turn in several quests in one zone, loot items and advance guide steps. `/gw diagnose` should show light updates without additional full loads. Take a taxi or change zones and expect one full route update. Check Ignore/Restore and the question-icon hover. If stutter persists, capture diagnostics before another Refresh; counts and last durations now distinguish the two paths.
 
 ## Previous feedback: automatic scans and clearer controls
 
@@ -35,7 +39,7 @@ Build **1.4.1-local.2** adds the December 8 scan/attention/header cleanup:
 - The drawer is 360 pixels wide. Tabs occupy the first row with a labeled **Close** button; a separate row holds **Hide added steps / Show added steps** and **Settings**, with larger text and click targets. Hiding additions keeps RestedXP visible and retains the existing saved-position restoration logic. The Refresh tooltip explains automatic checks and the last check reason.
 - Saved-return review only offers Resume when a recovery anchor/action exists. An obsolete woven-step anchor is retained for explicit review, and Dismiss clears stale saved progress instead of causing the same notice to immediately return.
 
-### Acceptance checks for this update
+### Historical December 8 acceptance checks (superseded refresh cadence)
 
 1. `/reload` and wait about 16 seconds without pressing Refresh. Confirm required catch-up and Bridge results populate naturally. Note whether data appears during the readiness passes.
 2. Complete a quest objective while remaining in the same guide. A nearby completed hand-in should be reconsidered automatically. Accept or turn in an otherwise untracked prerequisite and verify the related route updates.

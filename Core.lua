@@ -134,15 +134,15 @@ addon.Adapter = Adapter
 
 local questDataCache = {}
 
-function Adapter:InvalidateCache()
+function Adapter:InvalidateCache(preserveIndexes)
     questDataCache = {}
     if addon.PayoffAnalyzer then
         addon.PayoffAnalyzer:ResetCache()
     end
-    if addon.DungeonPrep then
+    if addon.DungeonPrep and (not preserveIndexes or not next(addon.DungeonPrep.dungeons or {})) then
         addon.DungeonPrep:ResetCache()
     end
-    if addon.ExcursionManager then
+    if addon.ExcursionManager and (not preserveIndexes or not next(addon.ExcursionManager.classQuestIds or {})) then
         addon.ExcursionManager:ResetCache()
     end
 end
@@ -2075,22 +2075,30 @@ end
 
 -- Coalesce changing game state before rebuilding the route. Event storms must
 -- not repeatedly parse guides or reuse quest data captured during login.
-function addon:RequestAutomaticScan(reason, refreshTemplates)
+function addon:RequestAutomaticScan(reason, refreshTemplates, majorEvent)
     self.automaticScanReason = reason or "Game state changed"
     self.refreshTemplatesPending = self.refreshTemplatesPending or refreshTemplates
+    self.majorScanPending = self.majorScanPending or majorEvent or refreshTemplates
     self.automaticScanRequestedAt = _G.GetTime and _G.GetTime() or nil
     if self.automaticScanScheduled then return end
     self.automaticScanScheduled = true
     local function scan()
         if _G.C_Timer and _G.C_Timer.After then
             local elapsed = self.automaticScanRequestedAt and (_G.GetTime() - self.automaticScanRequestedAt) or 1
-            if self.questInteractionOpen or elapsed < 0.799 then
-                _G.C_Timer.After(self.questInteractionOpen and 0.8 or (0.8 - elapsed), scan)
+            local blocked = self.questInteractionOpen or (self.majorScanPending and _G.InCombatLockdown and _G.InCombatLockdown())
+            if blocked or elapsed < 0.799 then
+                _G.C_Timer.After(blocked and 0.8 or (0.8 - elapsed), scan)
                 return
             end
         end
         self.automaticScanScheduled = nil
-        self.Adapter:InvalidateCache()
+        if not self.majorScanPending then
+            self.lastScanReason = self.automaticScanReason
+            self:RefreshLightweightState()
+            return
+        end
+        self.majorScanPending = nil
+        self.Adapter:InvalidateCache(not self.refreshTemplatesPending)
         if self.refreshTemplatesPending and self.GuideStepIndex then
             local index = self.GuideStepIndex
             index.cache, index.scannedGroups = {}, {}
@@ -2099,7 +2107,7 @@ function addon:RequestAutomaticScan(reason, refreshTemplates)
         if self.refreshTemplatesPending and self.PayoffAnalyzer then self.PayoffAnalyzer:ResetIndex() end
         self.refreshTemplatesPending = nil
         self.lastScanReason = self.automaticScanReason
-        if self.RefreshAutomaticRoute then self:RefreshAutomaticRoute() else self:RequestGuideReload() end
+        self:RequestGuideReload()
     end
     if _G.C_Timer and _G.C_Timer.After then _G.C_Timer.After(0.8, scan) else scan() end
 end
@@ -2123,15 +2131,14 @@ function addon:StartAutomaticScanning()
     self.automaticScanningStarted = true
     -- Questie/RXP may expose modules before all asynchronous data has arrived.
     if _G.C_Timer and _G.C_Timer.After then
-        for _, delay in ipairs({2, 6, 15}) do
-            _G.C_Timer.After(delay, function() self:RequestAutomaticScan("Login data ready", true) end)
-        end
+        _G.C_Timer.After(2, function() self:RequestAutomaticScan("Login data ready") end)
     end
     if _G.C_Timer and _G.C_Timer.NewTicker then
         self.routeScanTicker = _G.C_Timer.NewTicker(15, function()
             local rxp = self.Adapter.rxp
             if not rxp or not rxp.currentGuide or rxp.currentGuide.empty then return end
             self:CheckQuestLogForChanges()
+            self:CheckFlightForScan()
             if self.PayoffAnalyzer and not self.PayoffAnalyzer.indexReady and not self.PayoffAnalyzer.indexStarted then
                 self:RequestAutomaticScan("Waiting for quest data")
             end
@@ -2144,6 +2151,12 @@ function addon:StartAutomaticScanning()
             end
         end)
     end
+end
+
+function addon:CheckFlightForScan()
+    local flying = _G.UnitOnTaxi and _G.UnitOnTaxi("player") and true or false
+    if flying and not self.wasOnTaxi then self:RequestAutomaticScan("Flight started", false, true) end
+    self.wasOnTaxi = flying
 end
 
 function addon:RequestGuideReload()

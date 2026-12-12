@@ -1257,7 +1257,7 @@ local function ConfigureRowExpansion(row, rowKey, questId, detailOpts, styleKey,
 end
 
 -- One classification drives both cards and notification counts.
-function addon:GetGuideCardGroups(report)
+function addon:GetGuideCardGroups(report, statusOnly)
     local groups = {attention={}, woven={}, optional={}, hidden={}}
     local raw, seen, listed = {}, {}, {}
     for _, c in ipairs(report and report.issues or {}) do
@@ -1269,6 +1269,7 @@ function addon:GetGuideCardGroups(report)
     end
     for _, c in ipairs(raw) do
         listed[c.targetQuestId] = true
+        if not c.liveCompleted then
         local ignored = self:GetQuestOverride(c.targetQuestId) == "ignore" or self:IsAlertDismissed(c.targetQuestId)
         local bucket
         if ignored or c.decision == "IGNORED" then bucket = groups.hidden
@@ -1280,9 +1281,10 @@ function addon:GetGuideCardGroups(report)
         elseif c.decision == "UNRESOLVED" or c.blocksGuide then bucket = groups.attention
         else bucket = groups.hidden end
         bucket[#bucket+1] = c
+        end
     end
     local char = self.charDb and self.charDb.char or {}
-    for _, choices in ipairs({char.ignoredQuests or {}, char.dismissedAlerts or {}}) do
+    for _, choices in ipairs(statusOnly and {} or {char.ignoredQuests or {}, char.dismissedAlerts or {}}) do
         for id, ignored in pairs(choices) do
             if ignored and not listed[id] then
                 listed[id] = true
@@ -1382,7 +1384,7 @@ function addon:PopulateDrawer()
             "Log %d/%d | +%d woven | %d to review", report and report.questLogCount or 0,
             report and report.questLogMax or 20, report and report.injectedCount or 0, #decisionList))
         d.subActionBtn.label:SetText("Refresh")
-        d.subActionBtn.tooltipText = "Automatic checks: login, quest changes, guide progress and travel. Last check: " .. tostring(self.lastScanReason or "Guide loaded") .. ". Click to recheck data now."
+        d.subActionBtn.tooltipText = "Quest, step and inventory events update cached status. Full routes update on login, guide changes, zoning or flight. Last check: " .. tostring(self.lastScanReason or "Guide loaded") .. ". Click for a full refresh now."
         d.subActionBtn:SetScript("OnClick", function() addon:RequestAutomaticScan("Manual refresh", true) end)
 
         if #excRoots == 0 and #pendingClassChains == 0 and #decisionList == 0 and #wovenList == 0 and #skippedList == 0 and #optionalList == 0 and not addon.Reliability.notice then
@@ -2043,7 +2045,7 @@ function addon:RefreshMilestonePopup(anchor, profile)
     p:Show()
 end
 
-function addon:RefreshUI()
+function addon:RefreshUI(statusOnly)
     local profile = self.db and self.db.profile or self.DEFAULTS.profile
     local anchor = ResolveRxpAnchorFrame()
 
@@ -2063,10 +2065,10 @@ function addon:RefreshUI()
     if self.badgeFrame then
         local report = self.lastReport
 
-        local inj = report and (report.injectedCount or 0) or 0
+        local inj = report and (report.liveInjectedCount or report.injectedCount or 0) or 0
         local held = report and (report.previewHeldCount or 0) or 0
         local pend = report and (report.pendingCount or 0) or 0
-        local impSkip = #self:GetGuideCardGroups(report).attention
+        local impSkip = #self:GetGuideCardGroups(report, statusOnly).attention
         local qDung = self.DungeonPrep and self.DungeonPrep:GetTotalQueuedCount() or 0
         local qClass = self.GetQueuedClassQuestCount and self:GetQueuedClassQuestCount() or 0
         local activeExc = self.ExcursionManager and self.ExcursionManager:GetActiveExcursion()
@@ -2142,6 +2144,14 @@ function addon:RefreshUI()
         end
     end
 
+    if statusOnly then
+        local drawer, report = self.drawerFrame, self.lastReport
+        if drawer and drawer:IsShown() and report and (self.activeDrawerTab or "guide") == "guide" then
+            drawer.subText:SetText(fmt("Log %d/%d | %s", report.questLogCount or 0, report.questLogMax or 20,
+                self.routeScanPending and "Route update at next zone/flight" or "Cached quest status"))
+        end
+        return
+    end
     self:RefreshMilestonePopup(anchor, profile)
 
     if self.drawerFrame and self.drawerFrame:IsShown() then
