@@ -9,6 +9,7 @@ manual-changelog:
 ignore:
   - README.md
   - DEVELOPMENT.md
+  - CLAUDE.md
   - CHANGELOG.md
   - LICENSE
   - .gitignore

@@ -8,7 +8,7 @@ Manual quest checkoffs persist as character Ignore choices. Shared hubs affect o
 
 Small 12px question icons show pickup/objective/turn-in locations, NPCs, zones and coordinates first, then the weave reason, payoff and chain preview. Clicking opens Chain & Loot. Unknown locations are explicit; authored coordinates take priority over inherited route points. Shared hubs retain one icon per distinct chain.
 
-Routine quest, step, bag and level events only refresh cached quest flags and the status header. Discovery/rerouting waits for login, zoning, flight, guide loads or explicit Refresh. RXP quest-log previews bypass augmentation. Populated catalogs persist. Background indexing uses 100-entry/1.5ms target slices within five-second load windows or taxi flight, pausing in combat. Diagnostics include light/full counts and timings. Runtime 1.4.2; authorized release; see RELEASE-HANDOFF.md.
+Routine quest, step, bag and level events refresh cached quest flags and the status header. Discovery/rerouting waits for login, zoning, flight, guide loads or explicit Refresh. RXP quest-log previews bypass augmentation. Populated catalogs persist. Background indexing uses 100-entry/1.5ms target slices within five-second load windows or taxi flight, pausing in combat. Diagnostics include light/full counts and timings. Version 1.4.2 published; CurseForge upload accepted. See RELEASE-HANDOFF.md.
 
 ## Open verification
 

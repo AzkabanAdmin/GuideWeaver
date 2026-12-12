@@ -4,7 +4,11 @@
 
 The user authorized publishing the latest changes to CurseForge through GitHub. TOC/runtime version and release notes are **1.4.2**. All **113 offline suites pass**; the local ZIP contains 16 runtime/media files, each hash-verified against source. Build artifact: `dist/GuideWeaver-v1.4.2.zip`. Notes are archived at [releases/v1.4.2.md](releases/v1.4.2.md).
 
-Publication is in progress. Check the tag workflow before retrying an upload. In-game frame pacing/icon placement remain unverified; release notes state this limitation and the change in discovery cadence.
+- Release commit: `167e12fbd2cf6b89c77d9a3d293f2e942da014e7`; annotated tag `v1.4.2`.
+- [GitHub release](https://github.com/AzkabanAdmin/GuideWeaver/releases/tag/v1.4.2) is published. [Actions run 48938470693](https://github.com/AzkabanAdmin/GuideWeaver/actions/runs/48938470693) succeeded; logs show version validation, the manual changelog, upload to CurseForge project **1857293**, and `Success!`.
+- GitHub release notes match CHANGELOG.md. Downloaded ZIP digest matches GitHub's SHA-256, and all 16 runtime/media files match tagged source after normalizing text line endings. ZIP also includes the tagged, non-loaded CLAUDE.md status note. `.pkgmeta` now excludes that note for future releases; this harmless extra does not warrant another upload. Do not rerun the successful release merely to check moderation.
+- Local WoW installation was synchronized with all 16 release files and byte-for-byte SHA-256 verified. No SavedVariables or upstream addon files were changed.
+- CurseForge upload acceptance is verified. The public file listing was inaccessible, so moderation/public availability remains unverified. In-game frame pacing/icon placement also remain unverified; release notes state that limitation and the discovery-cadence change.
 
 ## v1.4.1 - December 8, 2026
 
