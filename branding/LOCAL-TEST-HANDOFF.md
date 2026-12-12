@@ -9,7 +9,18 @@ The local test build was `1.4.1-local.2`. On December 8, 2026, the user explicit
 Runtime installation: `C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\GuideWeaver`.
 This is a copied installation, not a junction to the repository. Runtime files must be copied again after subsequent code changes. The installation manifest under `dist/local-install-manifest.json` records the last verified copy and backup archive.
 
-## Latest feedback: automatic scans and clearer controls
+## December 11 local changes: manual checkoffs and smoother refreshes
+
+This working build retains runtime version 1.4.1. It has not been published as a new release.
+
+Copied Core.lua, Injector.lua and Reliability.lua into the Forever installation above and verified all three SHA-256 hashes against the repository. Installed files matched commit `4468fad` before copying; that commit is the rollback source for these files. No SavedVariables or upstream addon files were changed.
+
+- Checking an unfinished woven quest action now saves Ignore for that quest on the character. Its dependent woven chains stay suppressed until Restore. Shared hub checkoffs leave unrelated quests alone. A brief chat note shows the chain payoff when available and where to restore it. Explicit detours pause if one of their quests is ignored.
+- Automatic scans wait for 0.8 seconds of quiet after the latest event and for quest conversations to close. A planned route identical to the last installed plan does not reload RXP. Live progress text, completion and skip flags do not count as route edits. Reload-generated progress saves do not start another scan.
+- All **100 offline suites pass**, including actual prerequisite weaving before/after Ignore and Restore, modern/legacy checkbox binding, rapid event bursts and unchanged-route preservation. Installed RXP source was inspected for checkbox and reload behavior. Visual smoothness remains unverified in game.
+- In game: `/reload`, check off an unwanted woven quest, finish several other quests, and confirm it stays gone. Restore it under **Ignored / Not added** and confirm it returns when eligible. Turn in several quests in succession and watch for guide jumps after closing the conversation. Check a shared hub leaves its other quests intact.
+
+## Previous feedback: automatic scans and clearer controls
 
 Build **1.4.1-local.2** adds the December 8 scan/attention/header cleanup:
 

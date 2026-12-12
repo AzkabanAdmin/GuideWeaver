@@ -146,13 +146,13 @@ function Injector:StageCandidate(cand, guide, startStep, usedIds)
     return staged
 end
 
-function Injector:ProcessRuntimeGuide(processedGuide)
+function Injector:ProcessRuntimeGuide(processedGuide, background)
     if not processedGuide or processedGuide.empty or type(processedGuide.steps) ~= "table" or #processedGuide.steps == 0 then
         return processedGuide
     end
 
     local R = addon.Reliability
-    R:ObserveGuide(processedGuide)
+    if not background then R:ObserveGuide(processedGuide) end
     local profile = addon.db and addon.db.profile or addon.DEFAULTS.profile
     if not profile.enabled then
         addon.lastReport = {
@@ -291,7 +291,14 @@ function Injector:ProcessRuntimeGuide(processedGuide)
         end
         cand.tasks = remaining
         cand.sharedOwners = sharedOwners
-        if excursionQuestSet[cand.targetQuestId] then
+        local ignoredQuest
+        for _, task in ipairs(cand.tasks or {}) do
+            if addon:GetQuestOverride(task.questId) == "ignore" then ignoredQuest = task.questId break end
+        end
+        if ignoredQuest then
+            cand.decision, cand.inject = "IGNORED", false
+            cand.reasonCode, cand.reason = "manually_ignored", "A quest in this chain was ignored for this character. Restore it to resume weaving."
+        elseif excursionQuestSet[cand.targetQuestId] then
             cand.decision = "FORCED"
             cand.inject = false
             cand.reason = "Active in current Excursion"
@@ -424,10 +431,10 @@ function Injector:ProcessRuntimeGuide(processedGuide)
     end
 
     -- Post-reload step focus jump for Excursion / Bridge start or cancel
-    local restoreBridgeId = addon.ChapterBridge and addon.ChapterBridge.restoreBridgeAnchorId or nil
-    if addon.ChapterBridge then addon.ChapterBridge.restoreBridgeAnchorId = nil end
+    local restoreBridgeId = not background and addon.ChapterBridge and addon.ChapterBridge.restoreBridgeAnchorId or nil
+    if not background and addon.ChapterBridge then addon.ChapterBridge.restoreBridgeAnchorId = nil end
 
-    if (addon.ExcursionManager and (addon.ExcursionManager.jumpToExcursionStart or addon.ExcursionManager.restoreAnchorStepId)) or restoreBridgeId then
+    if not background and ((addon.ExcursionManager and (addon.ExcursionManager.jumpToExcursionStart or addon.ExcursionManager.restoreAnchorStepId)) or restoreBridgeId) then
         local jumpExcursion = addon.ExcursionManager and addon.ExcursionManager.jumpToExcursionStart
         local restoreId = (addon.ExcursionManager and addon.ExcursionManager.restoreAnchorStepId) or restoreBridgeId
         if addon.ExcursionManager then
@@ -472,22 +479,24 @@ function Injector:ProcessRuntimeGuide(processedGuide)
     }
     -- RestedXP normally restores the original step ID after processing. On a
     -- fresh chapter entry that would skip required insertions before step 1.
-    if firstRecoveryId and not savedWasSynthetic and not isStockPreview and not R.pendingRestore then
+    if not background and firstRecoveryId and not savedWasSynthetic and not isStockPreview and not R.pendingRestore then
         for index, st in ipairs(processedGuide.steps) do
             if R:StepHasIdentity(st, firstRecoveryId) then R:ScheduleJump(processedGuide, index) break end
             if st.stepId == nativeStartId then break end
         end
     end
-    R:RestoreWovenProgress(processedGuide)
-    R:ApplyPendingRestore(processedGuide)
+    if not background then
+        R:RestoreWovenProgress(processedGuide)
+        R:ApplyPendingRestore(processedGuide)
+    end
 
     -- Notify only about visible current-route decisions, matching the drawer.
     local attentionCount = addon.GetGuideCardGroups and #addon:GetGuideCardGroups(addon.lastReport).attention or importantSkipCount
-    if attentionCount > 0 and profile.chatAlertImportantSkips ~= false and lastAlertedGuideKey ~= guideKey then
+    if not background and attentionCount > 0 and profile.chatAlertImportantSkips ~= false and lastAlertedGuideKey ~= guideKey then
         lastAlertedGuideKey = guideKey
         addon:Notify("%d current-route item(s) need review in %s. Open /gw for the reason and Review / Ignore controls.",
             attentionCount, tostring(processedGuide.displayname or processedGuide.name))
-    elseif profile.chatNotifications and (injectedCount > 0 or pendingCount > 0) then
+    elseif not background and profile.chatNotifications and (injectedCount > 0 or pendingCount > 0) then
         if pendingCount > 0 then
             addon:Notify("%d worthwhile prerequisite chain(s) ready to review (/gw).", pendingCount)
         else
@@ -504,6 +513,47 @@ function Injector:ProcessRuntimeGuide(processedGuide)
     return processedGuide
 end
 
+-- Compare rendered instructions, excluding live completion/skip/frame state.
+-- An unchanged background plan must not tear down RXP's active guide window.
+function Injector:RouteSignature(guide)
+    local parts = {}
+    local function append(value) parts[#parts+1] = tostring(value or ""):len() .. ":" .. tostring(value or "") end
+    for _, step in ipairs(guide and guide.steps or {}) do
+        append(step.stepId) append(step.title) append(step.completewith)
+        for _, el in ipairs(step.elements or {}) do
+            for _, field in ipairs({"tag", "questId", "text", "obj", "zone", "x", "y", "wx", "wy", "instance", "itemId", "textOnly", "hideTooltip"}) do append(el[field]) end
+            append(type(el.ids) == "table" and table.concat(el.ids, ",") or el.ids)
+        end
+        append("end-step")
+    end
+    return table.concat(parts, "|")
+end
+
+function addon:RefreshAutomaticRoute()
+    local rxp, R = self.Adapter.rxp, self.Reliability
+    local current = rxp and rxp.currentGuide
+    local source = self.scanGuideSource
+    local char = self.charDb and self.charDb.char or {}
+    -- Action routes own their return/jump state. Keep their guarded reload path.
+    if not current or not source or R:GuideKey(source) ~= R:GuideKey(current)
+        or char.activeExcursion or char.activeBridge or R.pendingRestore or R.pendingSyntheticRestore
+        or type(self.origProcessGuideTable) ~= "function" then
+        self:RequestGuideReload()
+        return
+    end
+    local previous_report = self.lastReport
+    local ok, planned = self:SafeCall("PlanAutomaticRoute", function()
+        return Injector:ProcessRuntimeGuide(self.origProcessGuideTable(source), true)
+    end)
+    if not ok or not planned then
+        self.lastReport = previous_report
+        return
+    end
+    if Injector:RouteSignature(planned) ~= (current.guideWeaverRouteSignature or Injector:RouteSignature(current)) then
+        self:RequestGuideReload()
+    end
+end
+
 function addon:InstallInjectorHook()
     if self.hookInstalled then return end
     local rxp = self.Adapter and self.Adapter.rxp
@@ -513,15 +563,20 @@ function addon:InstallInjectorHook()
 
     local origProcessGuideTable = rxp.ProcessGuideTable
     self.Reliability:InstallProgressHook()
+    self.Reliability:InstallManualSkipHook()
     self.origProcessGuideTable = origProcessGuideTable
 
     rxp.ProcessGuideTable = function(guide)
+        if guide and (not rxp.currentGuide or self.Reliability:GuideKey(guide) == self.Reliability:GuideKey(rxp.currentGuide)) then
+            self.scanGuideSource = guide
+        end
         local processed = origProcessGuideTable(guide)
         if not processed or processed.empty then
             return processed
         end
         local ok, augmented = self:SafeCall("ProcessRuntimeGuide", Injector.ProcessRuntimeGuide, Injector, processed)
         if ok and type(augmented) == "table" then
+            augmented.guideWeaverRouteSignature = Injector:RouteSignature(augmented)
             return augmented
         end
         return processed
@@ -535,6 +590,15 @@ function addon:InstallInjectorHook()
         self:RegisterEvent("QUEST_REMOVED", OnQuestChanged)
         self:RegisterEvent("QUEST_TURNED_IN", OnQuestChanged)
         self:RegisterEvent("QUEST_LOG_UPDATE", function() self:CheckQuestLogForChanges() end)
+        for _, event in ipairs({"QUEST_DETAIL", "QUEST_PROGRESS", "QUEST_COMPLETE", "QUEST_GREETING", "GOSSIP_SHOW"}) do
+            self:RegisterEvent(event, function() self.questInteractionOpen = true end)
+        end
+        for _, event in ipairs({"QUEST_FINISHED", "GOSSIP_CLOSED"}) do
+            self:RegisterEvent(event, function()
+                self.questInteractionOpen = nil
+                self:RequestAutomaticScan("Quest conversation finished")
+            end)
+        end
         self:RegisterEvent("PLAYER_ENTERING_WORLD", function() self:RequestAutomaticScan("Entered world", true) end)
         self:RegisterEvent("ZONE_CHANGED_NEW_AREA", function() self:RequestAutomaticScan("Zone changed") end)
         self:RegisterEvent("BAG_UPDATE_DELAYED", function()

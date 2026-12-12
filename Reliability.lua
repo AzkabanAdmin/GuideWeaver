@@ -55,6 +55,83 @@ function R:InstallProgressHook()
     self.progressHookInstalled = true
 end
 
+-- Bind through the public row binder: pooled V1/V2 rows may already hold the
+-- original PostClick function by the time GuideWeaver loads.
+function R:InstallManualSkipHook()
+    local rxp = addon.Adapter.rxp
+    if self.manualSkipHookInstalled or not rxp then return end
+    local function hook_pool()
+        local current = rxp.RXPFrame and rxp.RXPFrame.CurrentStepFrame
+        for _, frame in ipairs(current and current.framePool or {}) do
+            for _, row in ipairs(frame.elements or {}) do self:HookManualSkipButton(row.button) end
+        end
+    end
+    if type(rxp.BindActiveStepElement) == "function" then
+        local original = rxp.BindActiveStepElement
+        rxp.BindActiveStepElement = function(frame, ...)
+            local result = original(frame, ...)
+            self:HookManualSkipButton(frame and frame.button)
+            return result
+        end
+    elseif type(rxp.SetStep) == "function" then
+        -- Older RXP versions create/bind V1 rows inside SetStep itself.
+        local original = rxp.SetStep
+        rxp.SetStep = function(...)
+            local result = original(...)
+            hook_pool()
+            return result
+        end
+    else return end
+    hook_pool()
+    self.manualSkipHookInstalled = true
+end
+
+function R:HookManualSkipButton(button)
+    if not button or button.guideWeaverSkipHook or type(button.HookScript) ~= "function" then return end
+    button.guideWeaverSkipHook = true
+    button:HookScript("PreClick", function(clicked)
+        local element = clicked:GetParent().element
+        clicked.guideWeaverWasComplete = element and element.completed and true or false
+    end)
+    button:HookScript("PostClick", function(clicked)
+        addon:SafeCall("RememberManualSkip", self.RememberManualSkip, self, clicked, clicked.guideWeaverWasComplete)
+    end)
+end
+
+function R:RememberManualSkip(button, was_complete)
+    local frame = button and button:GetParent()
+    local element = frame and frame.element
+    local step = element and element.step
+    if was_complete == nil then was_complete = element and element.completed end
+    if not element or element.optional or was_complete or not button:GetChecked()
+        or not step or not step.rxpbq then return end
+    -- A shared hub can contain unrelated quests. Only reject the quest whose
+    -- action was checked, never every quest sharing its coordinates.
+    local quest_id = tonumber(element.questId)
+    local actions = {accept=true, complete=true, turnin=true, dailyturnin=true, turninmultiple=true}
+    if not quest_id or not actions[element.tag] then return end
+    local char = addon.charDb and addon.charDb.char
+    local action = char and (step.rxpbqBridge and char.activeBridge or step.rxpbqExcursion and char.activeExcursion)
+    if action then
+        action.suspended = true
+        self.notice = "Detour paused after a quest was ignored. Restore the quest before Resume, or Discard to keep the original guide."
+    end
+    local quest = addon.Adapter:GetQuestData(quest_id)
+    local payoff = ""
+    for _, candidate in ipairs(addon.lastReport and addon.lastReport.candidates or {}) do
+        for _, task in ipairs(candidate.tasks or {}) do
+            if task.questId == quest_id then
+                payoff = candidate.payoff and candidate.payoff.summaryText or ""
+                break
+            end
+        end
+        if payoff ~= "" then break end
+    end
+    addon:Notify("Ignored %s.%s Restore in /gw under Ignored / Not added.", quest and quest.name or ("Quest #" .. quest_id),
+        payoff ~= "" and (" Giving up this chain: " .. payoff .. ".") or "")
+    addon:SetQuestOverride(quest_id, "ignore")
+end
+
 function R:RememberProgress(guide, index, id)
     local char = addon.charDb and addon.charDb.char
     local key = self:GuideKey(guide)
@@ -63,7 +140,7 @@ function R:RememberProgress(guide, index, id)
     local identity = key .. ":" .. tostring(id or step.stepId)
     if addon.lastObservedProgress ~= identity then
         addon.lastObservedProgress = identity
-        addon:RequestAutomaticScan("Guide step changed")
+        if not addon.guideReloadInProgress then addon:RequestAutomaticScan("Guide step changed") end
     end
     char.weaveProgress = char.weaveProgress or {}
     if step.rxpbq then

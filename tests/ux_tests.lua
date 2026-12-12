@@ -2,12 +2,15 @@ return function(T)
     local BQ, R, rxp = T.BQ, T.BQ.Reliability, T.rxp
     local function isolated(name, fn)
         T.RunTest(name, function()
-            local char, report, timers = BQ.charDb.char, BQ.lastReport, _G.C_Timer
+            local char, report, timers, time = BQ.charDb.char, BQ.lastReport, _G.C_Timer, _G.GetTime
+            local source, interaction = BQ.scanGuideSource, BQ.questInteractionOpen
+            BQ.scanGuideSource, BQ.questInteractionOpen = nil, nil
             local reload, scan = BQ.RequestGuideReload, BQ.RequestAutomaticScan
             BQ.charDb.char = {ignoredQuests={},forcedQuests={},dismissedAlerts={}}
             BQ.automaticScanScheduled, BQ.refreshTemplatesPending = nil, nil
             fn()
-            BQ.charDb.char, BQ.lastReport, _G.C_Timer = char, report, timers
+            BQ.charDb.char, BQ.lastReport, _G.C_Timer, _G.GetTime = char, report, timers, time
+            BQ.scanGuideSource, BQ.questInteractionOpen = source, interaction
             BQ.RequestGuideReload, BQ.RequestAutomaticScan = reload, scan
             BQ.automaticScanScheduled, BQ.refreshTemplatesPending = nil, nil
         end)
@@ -52,6 +55,8 @@ return function(T)
     end)
     isolated("Automatic refresh coalesces event storms and honors a later readiness refresh", function()
         local callbacks,count={},0
+        local now=0
+        _G.GetTime=function() return now end
         _G.C_Timer={After=function(_,fn) callbacks[#callbacks+1]=fn end}
         BQ.RequestGuideReload=function() count=count+1 end
         BQ.GuideStepIndex.cache[999999]=false
@@ -59,9 +64,149 @@ return function(T)
         BQ:RequestAutomaticScan("Database ready",true)
         BQ:RequestAutomaticScan("Quest changed")
         assert(#callbacks==1 and count==0)
-        callbacks[1]()
+        now=1 callbacks[1]()
         assert(count==1 and BQ.GuideStepIndex.cache[999999]==nil)
         assert(BQ.lastScanReason=="Quest changed")
+    end)
+    isolated("Late events extend the quiet period and quest conversations hold the refresh", function()
+        local callbacks,now,count={},0,0
+        _G.GetTime=function() return now end
+        _G.C_Timer={After=function(delay,fn) callbacks[#callbacks+1]={delay,fn} end}
+        BQ.RequestGuideReload=function() count=count+1 end
+        BQ:RequestAutomaticScan("First turn-in")
+        now=0.7 BQ:RequestAutomaticScan("Second turn-in")
+        now=0.8 callbacks[1][2]()
+        assert(count==0 and #callbacks==2,"A late event must extend the settling delay")
+        T.events.QUEST_COMPLETE()
+        now=1.6 callbacks[2][2]()
+        assert(count==0 and #callbacks==3,"The open turn-in window must not be rebuilt")
+        T.events.QUEST_FINISHED()
+        now=2.5 callbacks[3][2]()
+        assert(count==1 and not BQ.automaticScanScheduled)
+    end)
+    isolated("Manual quest checkoff survives rebuilds and Restore resumes weaving", function()
+        local g={key="UX||Manual skip",name="Manual skip",group="UX",steps={
+            T.MakeStep(19901,{".goto 1426,10,10",">>Town"}),
+            T.MakeStep(19902,{".goto 1426,25,10", ".accept 1002 >> Target"}),
+        }}
+        BQ.RequestGuideReload=function() end
+        local before=rxp.ProcessGuideTable(g)
+        local element
+        for _,st in ipairs(before.steps) do
+            for _,el in ipairs(st.elements) do
+                if st.rxpbq and el.questId==1001 and el.tag=="accept" then element=el break end
+            end
+        end
+        assert(element,"Fixture must contain a real woven prerequisite")
+        local button={GetParent=function() return {element=element} end,GetChecked=function() return true end}
+        R:RememberManualSkip(button)
+        assert(BQ:GetQuestOverride(1001)=="ignore")
+        for pass=1,2 do
+            local after=rxp.ProcessGuideTable(g)
+            for _,st in ipairs(after.steps) do assert(not BQ.StepContainsQuest(st,1001),"Ignored quest returned on rebuild") end
+        end
+        BQ:SetQuestOverride(1001,nil)
+        local restored=rxp.ProcessGuideTable(g)
+        local found=false
+        for _,st in ipairs(restored.steps) do if BQ.StepContainsQuest(st,1001) then found=true end end
+        assert(found,"Restore must allow the prerequisite again")
+    end)
+    isolated("Shared-hub checkoff ignores only the clicked quest and never normal completion", function()
+        BQ.RequestGuideReload=function() end
+        local step={rxpbq={questId=1001,mergedQuestIds={1001,1003}}}
+        local element={step=step,questId=1003,tag="accept"}
+        local checked=true
+        local button={GetParent=function() return {element=element} end,GetChecked=function() return checked end}
+        R:RememberManualSkip(button)
+        assert(BQ:GetQuestOverride(1003)=="ignore" and not BQ:GetQuestOverride(1001))
+        BQ:SetQuestOverride(1003,nil)
+        element.completed=true R:RememberManualSkip(button)
+        assert(not BQ:GetQuestOverride(1003))
+        element.completed=nil checked=false R:RememberManualSkip(button)
+        checked=true element.tag="goto" R:RememberManualSkip(button)
+        element.tag="accept" step.rxpbq=nil R:RememberManualSkip(button)
+        assert(not BQ:GetQuestOverride(1003),"Auto completion, unchecks, navigation and stock steps must not reject quests")
+    end)
+    isolated("Pooled checkbox hooks run once and preserve native click handling", function()
+        BQ.RequestGuideReload=function() end
+        local element={questId=1001,tag="complete",step={rxpbq={questId=1001}}}
+        local hooks={}
+        local button={GetParent=function() return {element=element} end,GetChecked=function() return true end,
+            HookScript=function(_,event,fn) assert(not hooks[event],"Duplicate pooled hook") hooks[event]=fn end}
+        R:HookManualSkipButton(button) R:HookManualSkipButton(button)
+        hooks.PreClick(button)
+        -- RXP's OnComplete may change the element before our PostClick hook.
+        element.skip,element.completed=true,true
+        hooks.PostClick(button)
+        assert(BQ:GetQuestOverride(1001)=="ignore")
+    end)
+    isolated("Modern RXP row binding installs the checkbox hook without replacing native handlers", function()
+        local binder,installed=rxp.BindActiveStepElement,R.manualSkipHookInstalled
+        local calls,hooks=0,{}
+        local row={button={HookScript=function(_,event,fn) hooks[event]=fn end}}
+        rxp.BindActiveStepElement=function(frame,step,element,index)
+            assert(frame==row and index==2) calls=calls+1 frame.element=element return "native"
+        end
+        R.manualSkipHookInstalled=nil R:InstallManualSkipHook()
+        local result=rxp.BindActiveStepElement(row,{}, {},2)
+        assert(result=="native" and calls==1 and hooks.PreClick and hooks.PostClick)
+        rxp.BindActiveStepElement,R.manualSkipHookInstalled=binder,installed
+    end)
+    isolated("Legacy RXP hooks both existing and newly created pooled checkboxes", function()
+        local binder,setstep,frame,installed=rxp.BindActiveStepElement,rxp.SetStep,rxp.RXPFrame,R.manualSkipHookInstalled
+        local hooks=0
+        local function row() return {button={HookScript=function() hooks=hooks+1 end}} end
+        local pool={{elements={row()}}}
+        rxp.BindActiveStepElement=nil
+        rxp.RXPFrame={CurrentStepFrame={framePool=pool}}
+        rxp.SetStep=function(index) assert(index==3) pool[1].elements[2]=row() return "native" end
+        R.manualSkipHookInstalled=nil R:InstallManualSkipHook()
+        assert(hooks==2)
+        assert(rxp.SetStep(3)=="native" and hooks==4)
+        rxp.BindActiveStepElement,rxp.SetStep,rxp.RXPFrame,R.manualSkipHookInstalled=binder,setstep,frame,installed
+    end)
+    isolated("Rejecting a quest in an explicit detour pauses it instead of regenerating the quest", function()
+        BQ.RequestGuideReload=function() end
+        local notice=R.notice
+        local action={rootQuestId=1001}
+        BQ.charDb.char.activeExcursion=action
+        local element={questId=1001,tag="accept",step={rxpbq={questId=1001},rxpbqExcursion=true}}
+        R:RememberManualSkip({GetParent=function() return {element=element} end,GetChecked=function() return true end})
+        assert(action.suspended and BQ:GetQuestOverride(1001)=="ignore")
+        assert(R.notice:find("Restore",1,true))
+        R.notice=notice
+    end)
+    isolated("Unchanged automatic routes preserve live step objects and manual element state", function()
+        local oldGuide,oldSource=rxp.currentGuide,rxp.currentGuideSource
+        local g={key="UX||Stable route",name="Stable route",group="UX",steps={T.MakeStep(19910,{">>Travel"})}}
+        rxp.currentGuide=nil
+        rxp.currentGuide=rxp.ProcessGuideTable(g)
+        BQ.scanGuideSource=g
+        local current=rxp.currentGuide
+        current.steps[1].elements[1].skip=true
+        current.steps[1].elements[1].text="Live progress text set by RXP"
+        local reloads=0
+        BQ.RequestGuideReload=function() reloads=reloads+1 end
+        BQ:RefreshAutomaticRoute()
+        BQ:RefreshAutomaticRoute()
+        assert(reloads==0 and rxp.currentGuide==current and current.steps[1].elements[1].skip)
+        g.steps[1].elements[1].text="A changed instruction"
+        BQ:RefreshAutomaticRoute()
+        assert(reloads==1,"A real instruction change must still reload")
+        rxp.currentGuide,rxp.currentGuideSource=oldGuide,oldSource
+    end)
+    isolated("Guide reload saves do not schedule another automatic rebuild", function()
+        local previous,flag=BQ.lastObservedProgress,BQ.guideReloadInProgress
+        local scans=0
+        BQ.RequestAutomaticScan=function() scans=scans+1 end
+        local guide={key="UX||Reload save",steps={T.MakeStep(19920,{">>Continue"})}}
+        BQ.guideReloadInProgress=true
+        R:RememberProgress(guide,1,19920)
+        assert(scans==0 and BQ.lastObservedProgress==guide.key..":19920")
+        BQ.guideReloadInProgress=nil
+        R:RememberProgress(guide,1,19921)
+        assert(scans==1,"Real progress after a reload must still be observed")
+        BQ.lastObservedProgress,BQ.guideReloadInProgress=previous,flag
     end)
     isolated("Quest log completion triggers a refresh; unchanged log events do not", function()
         local count=0

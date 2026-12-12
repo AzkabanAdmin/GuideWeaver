@@ -30,7 +30,8 @@ local registeredEvents = {}
 local lastSetStepArg = nil
 local selectedAbandonQuestId = nil
 
-_G.GetTime = function() return 1000 end
+local mockTime = 1000
+_G.GetTime = function() return mockTime end
 _G.UnitLevel = function() return playerLevel end
 _G.UnitXPMax = function() return 28000 end
 _G.UnitFactionGroup = function() return "Alliance" end
@@ -80,7 +81,7 @@ _G.C_QuestLog = {
 }
 
 _G.C_Timer = {
-    After = function(_, fn) fn() end,
+    After = function(delay, fn) mockTime = mockTime + delay + 0.001 fn() end,
     NewTicker = function(_, _) return { Cancel = function() end } end,
 }
 
@@ -1254,13 +1255,18 @@ RunTest("Mid-session auto-sync discovers untracked quest changes as well as trac
     end
 
     assert(registeredEvents["QUEST_ACCEPTED"], "Expected QUEST_ACCEPTED listener registered")
-    -- Unrelated quest #99999 -> must NOT reload!
+    BQ.scanGuideSource = testGuide
+    local priorReport = BQ.lastReport
+    -- Unrelated quest still triggers analysis, but an identical route stays put.
     registeredEvents["QUEST_ACCEPTED"]("QUEST_ACCEPTED", 1, 99999)
-    assert(reloadCount == 1, "An untracked quest can unlock a missing prerequisite and must trigger analysis")
+    assert(BQ.lastReport ~= priorReport, "An untracked quest must trigger analysis")
+    assert(reloadCount == 0, "An unchanged route must not rebuild the guide window")
 
     -- Tracked prerequisite quest #1001 -> MUST reload cleanly!
+    activeQuests[1001] = true
     registeredEvents["QUEST_ACCEPTED"]("QUEST_ACCEPTED", 1, 1001)
-    assert(reloadCount == 2, "Tracked quest 1001 accept must trigger silent guide refresh")
+    assert(reloadCount == 1, "A changed route must still refresh")
+    activeQuests[1001] = nil
 
     mockRxp.ReloadGuide = origReload
 end)

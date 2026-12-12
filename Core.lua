@@ -2078,9 +2078,17 @@ end
 function addon:RequestAutomaticScan(reason, refreshTemplates)
     self.automaticScanReason = reason or "Game state changed"
     self.refreshTemplatesPending = self.refreshTemplatesPending or refreshTemplates
+    self.automaticScanRequestedAt = _G.GetTime and _G.GetTime() or nil
     if self.automaticScanScheduled then return end
     self.automaticScanScheduled = true
     local function scan()
+        if _G.C_Timer and _G.C_Timer.After then
+            local elapsed = self.automaticScanRequestedAt and (_G.GetTime() - self.automaticScanRequestedAt) or 1
+            if self.questInteractionOpen or elapsed < 0.799 then
+                _G.C_Timer.After(self.questInteractionOpen and 0.8 or (0.8 - elapsed), scan)
+                return
+            end
+        end
         self.automaticScanScheduled = nil
         self.Adapter:InvalidateCache()
         if self.refreshTemplatesPending and self.GuideStepIndex then
@@ -2091,9 +2099,9 @@ function addon:RequestAutomaticScan(reason, refreshTemplates)
         if self.refreshTemplatesPending and self.PayoffAnalyzer then self.PayoffAnalyzer:ResetIndex() end
         self.refreshTemplatesPending = nil
         self.lastScanReason = self.automaticScanReason
-        self:RequestGuideReload()
+        if self.RefreshAutomaticRoute then self:RefreshAutomaticRoute() else self:RequestGuideReload() end
     end
-    if _G.C_Timer and _G.C_Timer.After then _G.C_Timer.After(0.6, scan) else scan() end
+    if _G.C_Timer and _G.C_Timer.After then _G.C_Timer.After(0.8, scan) else scan() end
 end
 
 function addon:CheckQuestLogForChanges()
@@ -2162,7 +2170,9 @@ function addon:RequestGuideReload()
             return
         end
         if rxp.currentGuide and not rxp.currentGuide.empty and type(rxp.ReloadGuide) == "function" then
+            self.guideReloadInProgress = true
             self:SafeCall("ReloadGuide", rxp.ReloadGuide, rxp, true)
+            self.guideReloadInProgress = nil
         end
     end
 
