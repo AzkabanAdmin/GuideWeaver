@@ -54,10 +54,28 @@ local function BuildSubtleStepNote(task, candidate)
     end
 end
 
-local function AppendVisibleNoteElement(step, noteLine)
+local function AppendVisibleNoteElement(step, noteLine, task, candidate)
     if not noteLine then return end
+    local lines = {"Why this weave?", noteLine}
+    if candidate.reason then lines[#lines+1] = candidate.reason end
+    if candidate.payoff and candidate.payoff.summaryText then lines[#lines+1] = "Payoff: " .. candidate.payoff.summaryText end
+    local names, seen = {}, {}
+    for _, quest_id in ipairs(candidate.chainQuestIds or {task.questId}) do
+        if not seen[quest_id] then
+            seen[quest_id] = true
+            local quest = addon.Adapter:GetQuestData(quest_id)
+            names[#names+1] = quest and quest.name or ("Quest #" .. quest_id)
+        end
+        if #names >= 6 then break end
+    end
+    if #(candidate.chainQuestIds or {}) > 6 then names[#names+1] = "..." end
+    if not seen[candidate.targetQuestId] and candidate.targetQuestName then names[#names+1] = candidate.targetQuestName end
+    if #names > 0 then lines[#lines+1] = "Chain: " .. table.concat(names, " -> ") end
+    lines[#lines+1] = "Click this note to view the full chain and rewards."
     tinsert(step.elements, {
-        text = noteLine,
+        text = noteLine .. " |cff66ccff[View chain]|r",
+        tooltip = table.concat(lines, "\n\n"),
+        rxpbqChainQuestId = candidate.targetQuestId or task.questId,
         textOnly = true,
         hideTooltip = false, -- Visible in BOTH Current Step and scrollable Step List!
         step = step,
@@ -134,7 +152,7 @@ function StepSynthesizer:CompileLines(rxp, guide, lines, step)
     return CompileDslLinesToStep(rxp, guide, lines, step)
 end
 
-local function BuildStepFromAuthoredTemplate(rxp, tmpl, step, noteLine, guide)
+local function BuildStepFromAuthoredTemplate(rxp, tmpl, step, noteLine, guide, task, candidate)
     local primaryObjective = nil
     for _, srcEl in ipairs(tmpl.elements) do
         local el = {}
@@ -166,7 +184,7 @@ local function BuildStepFromAuthoredTemplate(rxp, tmpl, step, noteLine, guide)
         end
     end
 
-    AppendVisibleNoteElement(step, noteLine)
+    AppendVisibleNoteElement(step, noteLine, task, candidate)
 end
 
 local function FormatGotoLine(loc)
@@ -201,7 +219,7 @@ function StepSynthesizer:SynthesizeStepsForTask(task, candidate, guide)
                 stepId = self:ComputeDeterministicStepId(task.questId, "accept", 0),
                 rxpbq = { questId = task.questId, targetQuestId = candidate.targetQuestId, stage = "accept" },
             }
-            BuildStepFromAuthoredTemplate(rxp, authored.accept, step, noteLine, guide)
+            BuildStepFromAuthoredTemplate(rxp, authored.accept, step, noteLine, guide, task, candidate)
             if self:ValidateTaskSteps(task, {step}) then
                 return { step }
             end
@@ -212,7 +230,7 @@ function StepSynthesizer:SynthesizeStepsForTask(task, candidate, guide)
                 stepId = self:ComputeDeterministicStepId(task.questId, "turnin", 0),
                 rxpbq = { questId = task.questId, targetQuestId = candidate.targetQuestId, stage = "turnin" },
             }
-            BuildStepFromAuthoredTemplate(rxp, authored.turnin, step, noteLine, guide)
+            BuildStepFromAuthoredTemplate(rxp, authored.turnin, step, noteLine, guide, task, candidate)
             if self:ValidateTaskSteps(task, {step}) then
                 return { step }
             end
@@ -225,7 +243,7 @@ function StepSynthesizer:SynthesizeStepsForTask(task, candidate, guide)
                     legacyStepId = subIdx > 1 and (0x40000000 + task.questId * 16 + 2 + subIdx - 1) or nil,
                     rxpbq = { questId = task.questId, targetQuestId = candidate.targetQuestId, stage = "complete" },
                 }
-                BuildStepFromAuthoredTemplate(rxp, tmpl, step, (subIdx == 1) and noteLine or nil, guide)
+                BuildStepFromAuthoredTemplate(rxp, tmpl, step, (subIdx == 1) and noteLine or nil, guide, task, candidate)
                 if #step.elements > 0 then
                     tinsert(results, step)
                 end
@@ -329,7 +347,7 @@ function StepSynthesizer:SynthesizeStepsForTask(task, candidate, guide)
         },
     }
     if not CompileDslLinesToStep(rxp, guide, lines, step) then return {}, "parser_failed" end
-    AppendVisibleNoteElement(step, noteLine)
+    AppendVisibleNoteElement(step, noteLine, task, candidate)
 
     if #step.elements > 0 then
         tinsert(results, step)
@@ -450,12 +468,16 @@ function StepSynthesizer:MergeSameHubSteps(stepsAtSlot)
                     end
                 end
 
-                -- Keep a single concise summary note at the bottom of the merged hub step
-                if #noteLines > 0 then
-                    local summaryNote = noteLines[1]
-                    summaryNote.text = fmt("%s |cff88ccffWoven hub stop (%d quests)|r", WOVEN_ICON, #group)
-                    summaryNote.step = combined
-                    tinsert(combined.elements, summaryNote)
+                -- Each distinct chain keeps its own hover/click target, even
+                -- when several quest actions share the same hub stop.
+                local seenChains = {}
+                for _, note in ipairs(noteLines) do
+                    local key = note.rxpbqChainQuestId or note.text
+                    if not seenChains[key] then
+                        seenChains[key] = true
+                        note.step = combined
+                        tinsert(combined.elements, note)
+                    end
                 end
 
                 tinsert(merged, combined)

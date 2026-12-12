@@ -36,6 +36,78 @@ return function(T)
         assert(BQ:GetQuestOverride(989999)==nil and #BQ:GetGuideCardGroups(BQ.lastReport).attention==1)
         BQ.showSkippedInDrawer=false
     end)
+    isolated("Woven notes explain the prerequisite, route reason and chain with a direct chain target", function()
+        local guide={key="UX||Woven hover",name="Woven hover",group="UX",steps={
+            T.MakeStep(19801,{".goto 1426,10,10",">>Town"}),
+            T.MakeStep(19802,{".goto 1426,25,10",".accept 1002 >> Target"}),
+        }}
+        local result=rxp.ProcessGuideTable(guide)
+        local found=false
+        for _,step in ipairs(result.steps) do
+            for _,element in ipairs(step.elements) do
+                if element.rxpbqNote and element.rxpbqChainQuestId==1002 then
+                    found=true
+                    assert(element.text:find("[View chain]",1,true))
+                    assert(element.tooltip:find("Why this weave?",1,true) and element.tooltip:find("Chain:",1,true))
+                    assert(element.tooltip:find(T.quests[1002].name,1,true))
+                    local reason
+                    for _,candidate in ipairs(BQ.lastReport.candidates) do if candidate.targetQuestId==1002 then reason=candidate.reason end end
+                    assert(reason and element.tooltip:find(reason,1,true),"Hover omitted the actual routing decision")
+                end
+            end
+        end
+        assert(found,"The actual woven prerequisite lacks its hover note")
+    end)
+    isolated("Merged hub stops keep a separate clickable note for each distinct chain", function()
+        local function step(id,target)
+            local note={rxpbqNote=true,rxpbqChainQuestId=target,text="View chain "..target,tooltip="Reason "..target}
+            local out={stepId=id,rxpbq={questId=id,targetQuestId=target,stage="accept"},elements={
+                {tag="goto",wx=200,wy=200,instance=0},note,
+            }}
+            note.step=out return out
+        end
+        local merged=BQ.StepSynthesizer:MergeSameHubSteps({step(1001,1002),step(1003,1002),step(2001,2002)})
+        assert(#merged==1)
+        local targets,count={},0
+        for _,element in ipairs(merged[1].elements) do
+            if element.rxpbqNote then
+                targets[element.rxpbqChainQuestId]=true count=count+1
+                assert(element.step==merged[1] and element.tooltip)
+            end
+        end
+        assert(count==2 and targets[1002] and targets[2002],"Hub notes lost or duplicated a chain")
+    end)
+    isolated("Woven note hover and click reuse the chain viewer without leaking onto recycled quest rows", function()
+        local create,tooltip,open=_G.CreateFrame,_G.GameTooltip,BQ.OpenChainLootWindow
+        local owner,shown,selected,lines=nil,false,nil,{}
+        _G.GameTooltip={IsForbidden=function() return false end,SetOwner=function(_,value) owner=value end,
+            GetOwner=function() return owner end,ClearLines=function() lines={} end,
+            AddLine=function(_,value) lines[#lines+1]=value end,Show=function() shown=true end,Hide=function() shown=false end}
+        _G.CreateFrame=function(...)
+            local frame=create(...)
+            frame.SetAllPoints=function() end
+            return frame
+        end
+        BQ.OpenChainLootWindow=function(_,quest_id) selected=quest_id end
+        local row={GetFrameLevel=function() return 10 end,element={rxpbqNote=true,rxpbqChainQuestId=1002,tooltip="Needed for the next quest"}}
+        BQ:BindWovenNoteRow(row)
+        local button=row.guideWeaverNoteButton
+        assert(button and button:IsShown())
+        button.scripts.OnEnter(button)
+        assert(shown and lines[1]==row.element.tooltip)
+        button.scripts.OnClick()
+        assert(selected==1002)
+        button.scripts.OnLeave(button) assert(not shown)
+        row.element={tag="accept",questId=1003}
+        BQ:BindWovenNoteRow(row)
+        assert(not button:IsShown())
+        selected=nil button.scripts.OnClick() assert(not selected)
+        row.element={rxpbqNote=true,rxpbqChainQuestId=2002,tooltip="Another chain"}
+        BQ:BindWovenNoteRow(row)
+        assert(row.guideWeaverNoteButton==button and button:IsShown())
+        button.scripts.OnClick() assert(selected==2002)
+        _G.CreateFrame,_G.GameTooltip,BQ.OpenChainLootWindow=create,tooltip,open
+    end)
     isolated("Optional distant and next-chapter cards do not inflate the attention count", function()
         local report={issues={},candidates={
             {targetQuestId=1,decision="RECOMMENDED_SKIP",blocksGuide=false},

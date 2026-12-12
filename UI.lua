@@ -2415,6 +2415,51 @@ local function AcquireVisualLootCard(frame, idx)
     return card
 end
 
+-- A note-only overlay leaves RXP's quest checkboxes, quest links and drag
+-- handlers alone. Rebind its visibility whenever a pooled row is reused.
+function addon:BindWovenNoteRow(row)
+    if not row then return end
+    local element = row.element
+    local is_note = element and element.rxpbqNote and element.rxpbqChainQuestId
+    local button = row.guideWeaverNoteButton
+    if button and _G.GameTooltip and not _G.GameTooltip:IsForbidden() and _G.GameTooltip:GetOwner() == button then
+        _G.GameTooltip:Hide()
+    end
+    if not is_note then
+        if button then button:Hide() end
+        return
+    end
+    if not button then
+        button = _G.CreateFrame("Button", nil, row)
+        button:SetAllPoints(row)
+        button:SetFrameLevel(row:GetFrameLevel() + 4)
+        button:SetScript("OnEnter", function(owner)
+            local note = row.element
+            if not (note and note.rxpbqNote and _G.GameTooltip and not _G.GameTooltip:IsForbidden()) then return end
+            _G.GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+            _G.GameTooltip:ClearLines()
+            _G.GameTooltip:AddLine(note.tooltip, 0.85, 0.92, 1, true)
+            _G.GameTooltip:Show()
+        end)
+        button:SetScript("OnLeave", function(owner)
+            if _G.GameTooltip and not _G.GameTooltip:IsForbidden() and _G.GameTooltip:GetOwner() == owner then
+                _G.GameTooltip:Hide()
+            end
+        end)
+        button:SetScript("OnClick", function()
+            local note = row.element
+            if note and note.rxpbqNote and note.rxpbqChainQuestId then
+                if _G.GameTooltip and not _G.GameTooltip:IsForbidden() and _G.GameTooltip:GetOwner() == button then
+                    _G.GameTooltip:Hide()
+                end
+                addon:OpenChainLootWindow(note.rxpbqChainQuestId)
+            end
+        end)
+        row.guideWeaverNoteButton = button
+    end
+    button:Show()
+end
+
 function addon:OpenChainLootWindow(questId, dungeonNameHint)
     questId = tonumber(questId)
     if not (questId and questId > 0) then return false end

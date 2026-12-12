@@ -63,7 +63,10 @@ function R:InstallManualSkipHook()
     local function hook_pool()
         local current = rxp.RXPFrame and rxp.RXPFrame.CurrentStepFrame
         for _, frame in ipairs(current and current.framePool or {}) do
-            for _, row in ipairs(frame.elements or {}) do self:HookManualSkipButton(row.button) end
+            for _, row in ipairs(frame.elements or {}) do
+                self:HookManualSkipButton(row.button)
+                if addon.BindWovenNoteRow then addon:BindWovenNoteRow(row) end
+            end
         end
     end
     if type(rxp.BindActiveStepElement) == "function" then
@@ -71,6 +74,7 @@ function R:InstallManualSkipHook()
         rxp.BindActiveStepElement = function(frame, ...)
             local result = original(frame, ...)
             self:HookManualSkipButton(frame and frame.button)
+            if addon.BindWovenNoteRow then addon:BindWovenNoteRow(frame) end
             return result
         end
     elseif type(rxp.SetStep) == "function" then
