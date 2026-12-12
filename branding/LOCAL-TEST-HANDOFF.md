@@ -11,7 +11,7 @@ This is a copied installation, not a junction to the repository. Runtime files m
 
 ## December 11 local changes: manual checkoffs and smoother refreshes
 
-This working build retains runtime version 1.4.1. It has not been published as a new release.
+This work is packaged as version 1.4.2. The user authorized publishing through GitHub on December 11; see [RELEASE-HANDOFF.md](RELEASE-HANDOFF.md) for verified publication results.
 
 Copied Core.lua, Injector.lua and Reliability.lua into the Forever installation above and verified all three SHA-256 hashes against the repository. Installed files matched commit `4468fad` before copying; that commit is the rollback source for these files. No SavedVariables or upstream addon files were changed.
 

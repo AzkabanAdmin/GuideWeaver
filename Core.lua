@@ -13,7 +13,7 @@ _G.RXPBestQuest = addon
 
 addon.name = addonName or "GuideWeaver"
 addon.displayTitle = "GuideWeaver"
-addon.version = "1.4.1"
+addon.version = "1.4.2"
 addon.previewStockMode = false
 
 local pairs, ipairs, type, tonumber, tostring = pairs, ipairs, type, tonumber, tostring

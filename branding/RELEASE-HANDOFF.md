@@ -1,5 +1,11 @@
 # GuideWeaver release handoff
 
+## v1.4.2 - December 11, 2026
+
+The user authorized publishing the latest changes to CurseForge through GitHub. TOC/runtime version and release notes are **1.4.2**. All **113 offline suites pass**; the local ZIP contains 16 runtime/media files, each hash-verified against source. Build artifact: `dist/GuideWeaver-v1.4.2.zip`. Notes are archived at [releases/v1.4.2.md](releases/v1.4.2.md).
+
+Publication is in progress. Check the tag workflow before retrying an upload. In-game frame pacing/icon placement remain unverified; release notes state this limitation and the change in discovery cadence.
+
 ## v1.4.1 - December 8, 2026
 
 The user explicitly authorized publishing the completed reliability/route/bridge/automatic-refresh/UX changes to GitHub and CurseForge. This supersedes the earlier local-only restriction. Runtime/TOC version: **1.4.1**, promoted from `1.4.1-local.2`.

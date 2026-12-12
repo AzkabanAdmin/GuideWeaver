@@ -1,32 +1,26 @@
-# GuideWeaver v1.4.1
+# GuideWeaver v1.4.2
 
-Released December 8, 2026.
+Released December 11, 2026.
 
-## Safer prerequisite recovery and routing
+## Lighter updates during play
 
-- Quest-start items must be in your bags before GuideWeaver adds an accept step. Boss drops such as The Unsent Letter no longer send you to accept a quest without its item.
-- Route planning considers your current location, including pickups along the approach to the first guide step, to reduce unnecessary backtracking.
-- Nearby or on-route completed quests still in your quest log can be woven in as turn-ins before you leave the area. Distant hand-ins remain held, and existing guide turn-ins are not duplicated.
-- Quest-log state takes priority over stale guide completion flags. Shared prerequisites and generated steps are validated before a chain is added; incomplete or unsafe chains explain why they could not be woven.
+- Quest, step, inventory and level changes now update cached quest status without reparsing guides, replanning routes or rebuilding the drawer.
+- Full route discovery happens on login, zoning, taxi flight, guide changes or manual Refresh. Existing woven steps continue tracking progress through RestedXP; newly discovered opportunities wait for one of those full updates.
+- Removed the full-plan comparison from routine refreshes and stopped repeatedly clearing populated dungeon/class catalogs during automatic updates.
+- RestedXP quest-log previews no longer trigger GuideWeaver discovery. Full updates wait until quest conversations and combat finish.
+- Background reward indexing uses smaller, timed slices and pauses outside guide-load windows or taxi flight, and during combat. Diagnostics now show light/full refresh counts and elapsed timings.
 
-## A clearer chapter bridge
+## Manual checkoffs stay dismissed
 
-- Bridge prepares required next-chapter quests and nearby completed hand-ins before changing chapters.
-- Other quests remain in your log. Optional unfinished work, distant hand-ins and flight-path chores require opt-in through Optional Extras.
-- Missing requirements stop the transition and appear for review. Bridge no longer automatically abandons quests or offers Drop All.
+- Manually checking off an unfinished woven quest action now saves Ignore for that character, so automatic updates do not keep adding it back.
+- Shared hub checkoffs affect only the clicked quest. Dependent chains stay suppressed until Restore; explicit detours pause when one of their quests is ignored.
+- A brief chat note shows the chain payoff when available and where to restore the quest. Ignoring does not abandon quests.
 
-## Automatic updates and simpler controls
+## Compact explanations with locations
 
-- Added automatic rechecks as login data becomes ready, after quest-log and guide-step changes, on zone changes and while traveling. Background quest-index completion also triggers a refresh.
-- Repeated refresh requests are combined, unchanged quest-log/progress events avoid unnecessary rebuilds, and guide reloads wait until combat ends.
-- Attention cards now use Review and Ignore. Restore brings back ignored choices, including after changing guides. Ignoring never abandons a quest.
-- Optional detours and next-chapter opportunities have a separate collapsed section. Attention counts match the items shown for review.
-- Stock is now Hide added steps / Show added steps. Settings and Close have larger, readable labels, and the drawer has more room for quest information.
-- Expanded cards explain the missing requirement, planned action and reason. Copy diagnostics is available through /gw diagnose instead of normal quest-card buttons.
+- A small question-mark icon replaces the long woven explanation line. Hover shows planned pickup, objective and turn-in locations first, with NPC/target names, zones and coordinates where known.
+- The tooltip also explains why the quest was woven, its route decision, payoff and chain preview. Click the icon to open Chain & Loot.
+- Shared hubs retain a separate icon for each distinct chain. Authored guide coordinates are used when available; unknown locations are labeled explicitly.
+- Optional completed turn-ins without a known location no longer inflate Needs Your Call.
 
-## Saved progress and troubleshooting
-
-- Improved saved-step identities and return anchors for woven steps, merged hubs and excursions. Guide changes pause saved detours for explicit review instead of silently resuming them.
-- Hide/show additions preserves the unfinished woven position. Ambiguous old progress requires review before returning.
-- Added /gw diagnose, /gw resume, /gw resume confirm and /gw discard for inspecting or resolving saved-return issues.
-- Validated with 89 offline test suites. Route distances remain estimates and depend on the installed guides and quest data.
+Validation: all 113 offline suites pass. A 100-event burst against a 5,000-step guide performs one light update and zero full parses, plans, reloads or catalog rebuilds. In-game frame pacing and icon placement still need verification.
