@@ -4,7 +4,7 @@ Keep this file under 250 words. Merge stale entries when updating it; detailed a
 
 ## Status
 
-Suggestions have a small × with a native confirmation warning. Dismissals persist per character across class chains, quests, dungeon prep, bridges and optional flight paths. Restore is under Dismissed / Not added. Class groups share one saved root and restore together; legacy boolean choices remain supported. Quests and original RXP instructions stay intact.
+Suggestions have a bright, drawn × with a 26px click target and native confirmation warning. The cross uses 18px strokes rather than a tiny font glyph; hover turns it coral. Dismissals persist per character across class chains, quests, dungeon prep, bridges and optional flight paths. Restore is under Dismissed / Not added. Class groups restore together; legacy boolean choices remain supported. Quests and original RXP instructions stay intact.
 
 Blue ? help attaches to each actual quest paragraph at its top right, including merged hubs and authored substeps. Native V1/V2 layout reserves text space; no standalone yellow row remains. Hover explains locations/reasons; click opens Chain & Loot. Drawer rows reset every child control before reuse; saved notices wrap and size to their text.
 

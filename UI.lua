@@ -124,6 +124,7 @@ local function CreateMiniPillButton(parent, width, height, text)
     btn.label = fs
 
     btn:SetScript("OnEnter", function(selfBtn)
+        for _, stroke in ipairs(selfBtn.dismissStrokes or {}) do stroke:SetColorTexture(1,0.4,0.35,1) end
         if selfBtn.SetBackdropColor then
             selfBtn:SetBackdropColor(0.16, 0.26, 0.36, 1.0)
         end
@@ -135,6 +136,7 @@ local function CreateMiniPillButton(parent, width, height, text)
         end
     end)
     btn:SetScript("OnLeave", function(selfBtn)
+        for _, stroke in ipairs(selfBtn.dismissStrokes or {}) do stroke:SetColorTexture(0.8,0.94,1,1) end
         if selfBtn.UpdateVisualState then
             selfBtn:UpdateVisualState()
         elseif selfBtn.SetBackdropColor then
@@ -146,6 +148,21 @@ local function CreateMiniPillButton(parent, width, height, text)
     end)
 
     return btn
+end
+
+local function CreateDismissButton(parent)
+    local button=CreateMiniPillButton(parent,26,26,"")
+    button:SetBackdrop(nil)
+    button.dismissStrokes={}
+    for _, angle in ipairs({math.pi/4,-math.pi/4}) do
+        local stroke=button:CreateTexture(nil,"OVERLAY")
+        stroke:SetColorTexture(0.8,0.94,1,1)
+        stroke:SetSize(18,2)
+        stroke:SetPoint("CENTER",button,"CENTER",0,0)
+        stroke:SetRotation(angle)
+        button.dismissStrokes[#button.dismissStrokes+1]=stroke
+    end
+    return button
 end
 
 function addon:ConfirmSuggestionDismissal(item)
@@ -186,7 +203,7 @@ local function ResetDrawerRow(row)
 end
 
 local function LayoutRowActions(row)
-    local gap = row.dismissBtn:IsShown() and 24 or 3
+    local gap = row.dismissBtn:IsShown() and 34 or 3
     row.btn1:ClearAllPoints() row.btn1:SetPoint("TOPRIGHT", row, "TOPRIGHT", -gap, -3)
     row.btn2:ClearAllPoints() row.btn2:SetPoint("RIGHT", row.btn1, "LEFT", -3, 0)
     local reserved = gap + 8
@@ -1077,8 +1094,7 @@ local function AcquireDrawerRow(drawer, index)
 
     row.btn2 = CreateMiniPillButton(row, 42, 15, "")
     row.btn2:SetPoint("RIGHT", row.btn1, "LEFT", -2, 0)
-    row.dismissBtn = CreateMiniPillButton(row, 18, 18, "|cff88bbcc×|r")
-    row.dismissBtn:SetBackdrop(nil)
+    row.dismissBtn = CreateDismissButton(row)
     row.dismissBtn:SetPoint("TOPRIGHT", row, "TOPRIGHT", -2, -1)
 
     -- Inline Expandable Detail Section (hidden when collapsed)
@@ -2079,8 +2095,7 @@ function addon:EnsureMilestonePopup()
     sub:SetWordWrap(false)
     p.sub = sub
 
-    local closeBtn = CreateMiniPillButton(p, 18, 16, "|cff88bbcc×|r")
-    closeBtn:SetBackdrop(nil)
+    local closeBtn = CreateDismissButton(p)
     closeBtn:SetPoint("TOPRIGHT", p, "TOPRIGHT", -4, -4)
     closeBtn.tooltipText = "Dismiss this suggestion (shows consequences first)"
     p.closeBtn = closeBtn

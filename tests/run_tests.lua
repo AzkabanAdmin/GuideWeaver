@@ -1072,6 +1072,7 @@ RunTest("Minimal UI corner tab, pop-out side drawer (Guide & Dungeons tabs), and
             function t:SetColorTexture() end
             function t:SetHeight() end
             function t:SetSize() end
+            function t:SetRotation() end
             function t:SetPoint() end
             function t:SetTexture(p) self.texturePath = p end
             function t:SetTexCoord() end
