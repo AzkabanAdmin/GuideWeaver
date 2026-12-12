@@ -4,18 +4,17 @@ Keep this file under 250 words. Merge stale entries when updating it; detailed a
 
 ## Status
 
-Manual quest checkoffs persist as character Ignore choices. Shared hubs affect only the clicked quest; dependent chains stay hidden until Restore. Explicit detours pause on Ignore.
+Suggestions have a small × with a native confirmation warning. Dismissals persist per character across class chains, quests, dungeon prep, bridges and optional flight paths. Restore is under Dismissed / Not added. Class groups share one saved root and restore together; legacy boolean choices remain supported. Quests and original RXP instructions stay intact.
 
-Small 12px question icons show pickup/objective/turn-in locations, NPCs, zones and coordinates first, then the weave reason, payoff and chain preview. Clicking opens Chain & Loot. Unknown locations are explicit; authored coordinates take priority over inherited route points. Shared hubs retain one icon per distinct chain.
+Blue ? help attaches to each actual quest paragraph at its top right, including merged hubs and authored substeps. Native V1/V2 layout reserves text space; no standalone yellow row remains. Hover explains locations/reasons; click opens Chain & Loot. Drawer rows reset every child control before reuse; saved notices wrap and size to their text.
 
-Routine quest, step, bag and level events refresh cached quest flags and the status header. Discovery/rerouting waits for login, zoning, flight, guide loads or explicit Refresh. RXP quest-log previews bypass augmentation. Populated catalogs persist. Background indexing uses 100-entry/1.5ms target slices within five-second load windows or taxi flight, pausing in combat. Diagnostics include light/full counts and timings. Version 1.4.2 published; CurseForge upload accepted. See RELEASE-HANDOFF.md.
+Routine events remain lightweight; discovery waits for major events or explicit Refresh. Version 1.4.2 is published; current dismissal/layout follow-ups are local and unreleased.
 
 ## Open verification
 
 - Verify Journey to Stonetalon Peak (#1056) in WoW, including switching from an already completed guide to the current guide.
-- Verify rapid turn-ins, movement, zoning/flight and question-icon placement in game. Capture `/gw diagnose` if stutter persists; offline tests cannot establish frame smoothness.
+- Verify × warnings, blue-help placement, saved-return layout and frame pacing in game. Capture `/gw diagnose` if stutter persists.
 
 ## Change log
 
-- 2026-12-11: Split light status updates from major-event discovery. All 113 offline suites pass. A 100-event burst against 5,000 steps performs one light refresh and zero full parses/plans/reloads/catalog rebuilds.
-- 2026-12-08: Optional completed turn-ins without locations no longer inflate Needs Your Call. Recovery tries installed guide coordinates when Questie has none.
+- 2026-12-11: All 121 offline suites pass, including Cure Poison dismissal independent of Aquatic Form, grouped Restore, reused/fresh notice rows and blue-help spacing. The 100-event/5,000-step fixture still performs zero heavy rebuilds.

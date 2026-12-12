@@ -156,7 +156,7 @@ function WorthEvaluator:Evaluate(candidate)
         candidate.decision = "IGNORED"
         candidate.isImportantSkip = false
         candidate.inject = false
-        candidate.reason = "Ignored for this character"
+        candidate.reason = "Dismissed for this character"
         return candidate
     elseif override == "force" then
         candidate.decision = "FORCED"

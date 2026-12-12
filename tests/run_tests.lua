@@ -913,18 +913,18 @@ RunTest("DismissAlert suppresses RECOMMENDED_SKIP alert for a user-acknowledged 
     BQ:HandleSlashCommand("reset")
 end)
 
-RunTest("Woven steps carry chain-link badge in step.title and step-list visible note (hideTooltip == false)", function()
+RunTest("Woven steps retain their badge and attach contextual help to the actual quest action", function()
     local checkedWoven = false
     for _, st in ipairs(result.steps) do
         if BQ.StepContainsQuest(st, 1001) then
             assert(st.title and (st.title:find("Woven Step") or st.title:find("Woven Hub Step")), "Expected Woven Step title badge on injected step")
             local foundVisibleNote = false
             for _, el in ipairs(st.elements) do
-                if el.rxpbqNote and el.hideTooltip == false and el.text:find("GossipFrame/ActiveQuestIcon:12:12",1,true) then
+                if el.rxpbqHelp and el.questId and el.tag then
                     foundVisibleNote = true
                 end
             end
-            assert(foundVisibleNote, "Expected compact question icon visible in scrollable step list")
+            assert(foundVisibleNote, "Expected contextual help attached to the actual quest action")
             checkedWoven = true
         end
     end
@@ -1844,4 +1844,5 @@ assert(loadfile("tests/ux_tests.lua"))()({
 assert(loadfile("tests/performance_tests.lua"))()({
     BQ=BQ, RunTest=RunTest, rxp=mockRxp, active=activeQuests, complete=completeObjectives, completed=completedQuests, events=registeredEvents,
 })
+assert(loadfile("tests/dismissal_tests.lua"))()({BQ=BQ,rxp=mockRxp,RunTest=RunTest,MakeStep=MakeStep,quests=MOCK_QUESTS})
 print(string.format("\nALL %d TEST SUITES PASSED SUCCESSFULLY!", passed))

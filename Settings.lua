@@ -52,8 +52,8 @@ function addon:GetOptionsTable()
                     showStepNote = {
                         order = 2,
                         type = "toggle",
-                        name = "Show Subtle Note on Injected Steps",
-                        desc = "Adds a quiet note line on injected steps showing which guide quest the step unlocks.",
+                        name = "Show Blue Help Icons on Woven Steps",
+                        desc = "Adds a blue question mark beside each woven quest paragraph. Hover for locations and reasons; click for its chain.",
                     },
                     preferAuthoredSteps = {
                         order = 3,
@@ -332,7 +332,7 @@ function addon:GetOptionsTable()
                         order = 5,
                         type = "execute",
                         name = "Clear Character Overrides",
-                        desc = "Clears all per-character Force/Ignore quest choices.",
+                        desc = "Clears saved dismissals and quest choices for this character.",
                         func = function()
                             self:HandleSlashCommand("reset")
                         end,

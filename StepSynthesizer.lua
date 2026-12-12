@@ -19,6 +19,8 @@ local STAGE_OFFSET = {
     complete = 2,
     turnin = 3,
 }
+local STAGES = {accept = {accept=true, daily=true, acceptmultiple=true},
+    complete = {complete=true}, turnin = {turnin=true, dailyturnin=true, turninmultiple=true}}
 
 -- Deterministic stepId in a reserved high range so RXP's `SaveGuideProgress` /
 -- `GetGuideProgress` keeps exact step lock across `/reload` and re-injections.
@@ -54,7 +56,6 @@ local function BuildSubtleStepNote(task, candidate)
     end
 end
 
-local WOVEN_HELP_ICON = "|TInterface/GossipFrame/ActiveQuestIcon:12:12|t"
 local STAGE_LABELS = {accept="Pick up", complete="Objectives", turnin="Turn in"}
 
 local function StepLocation(step)
@@ -120,7 +121,7 @@ local function AppendLocations(lines, step, task, candidate, guide)
     lines[#lines+1] = table.concat(location_lines, "\n")
 end
 
-local function AppendVisibleNoteElement(step, noteLine, task, candidate, guide)
+local function AttachWeaveHelp(step, noteLine, task, candidate, guide)
     if not noteLine then return end
     local lines = {"Why this weave?"}
     AppendLocations(lines, step, task, candidate, guide)
@@ -140,15 +141,15 @@ local function AppendVisibleNoteElement(step, noteLine, task, candidate, guide)
     if not seen[candidate.targetQuestId] and candidate.targetQuestName then names[#names+1] = candidate.targetQuestName end
     if #names > 0 then lines[#lines+1] = "Chain: " .. table.concat(names, " -> ") end
     lines[#lines+1] = "Click ? to view the full chain and rewards."
-    tinsert(step.elements, {
-        text = WOVEN_HELP_ICON,
-        tooltip = table.concat(lines, "\n\n"),
-        rxpbqChainQuestId = candidate.targetQuestId or task.questId,
-        textOnly = true,
-        hideTooltip = false, -- Visible in BOTH Current Step and scrollable Step List!
-        step = step,
-        rxpbqNote = true,
-    })
+    -- Attach to the actual quest paragraph, not an extra yellow quest row.
+    for _, element in ipairs(step.elements) do
+        local matches = element.questId == task.questId
+        for _, id in ipairs(type(element.ids)=="table" and element.ids or {}) do if id==task.questId then matches=true end end
+        if matches and STAGES[task.stage] and STAGES[task.stage][element.tag] then
+            element.rxpbqHelp={tooltip=table.concat(lines,"\n\n"),chainQuestId=candidate.targetQuestId or task.questId}
+            break
+        end
+    end
 end
 
 -- Safely executes `rxp.ParseLine` with temporary guide parser context restored afterwards
@@ -190,8 +191,6 @@ local function CompileDslLinesToStep(rxp, guide, lines, step)
     return success
 end
 
-local STAGES = {accept = {accept=true, daily=true, acceptmultiple=true},
-    complete = {complete=true}, turnin = {turnin=true, dailyturnin=true, turninmultiple=true}}
 
 function StepSynthesizer:ValidateTaskSteps(task, steps)
     if type(steps) ~= "table" or #steps == 0 then return false, "synthesis_failed" end
@@ -252,7 +251,7 @@ local function BuildStepFromAuthoredTemplate(rxp, tmpl, step, noteLine, guide, t
         end
     end
 
-    AppendVisibleNoteElement(step, noteLine, task, candidate, guide)
+    AttachWeaveHelp(step, noteLine, task, candidate, guide)
 end
 
 local function FormatGotoLine(loc)
@@ -311,7 +310,7 @@ function StepSynthesizer:SynthesizeStepsForTask(task, candidate, guide)
                     legacyStepId = subIdx > 1 and (0x40000000 + task.questId * 16 + 2 + subIdx - 1) or nil,
                     rxpbq = { questId = task.questId, targetQuestId = candidate.targetQuestId, stage = "complete" },
                 }
-                BuildStepFromAuthoredTemplate(rxp, tmpl, step, (subIdx == 1) and noteLine or nil, guide, task, candidate)
+                BuildStepFromAuthoredTemplate(rxp, tmpl, step, noteLine, guide, task, candidate)
                 if #step.elements > 0 then
                     tinsert(results, step)
                 end
@@ -415,7 +414,7 @@ function StepSynthesizer:SynthesizeStepsForTask(task, candidate, guide)
         },
     }
     if not CompileDslLinesToStep(rxp, guide, lines, step) then return {}, "parser_failed" end
-    AppendVisibleNoteElement(step, noteLine, task, candidate, guide)
+    AttachWeaveHelp(step, noteLine, task, candidate, guide)
 
     if #step.elements > 0 then
         tinsert(results, step)
@@ -501,7 +500,6 @@ function StepSynthesizer:MergeSameHubSteps(stepsAtSlot)
 
                 local seenDialogue = {}
                 local lastGotoCoord = nil
-                local noteLines = {}
 
                 for _, srcStep in ipairs(group) do
                     tinsert(combined.rxpbq.mergedStepIds, srcStep.stepId)
@@ -511,9 +509,7 @@ function StepSynthesizer:MergeSameHubSteps(stepsAtSlot)
                     combined.rxpbq.stagesByQuest[srcStep.rxpbq.questId] = srcStep.rxpbq.stage
 
                     for _, el in ipairs(srcStep.elements or {}) do
-                        if el.rxpbqNote then
-                            noteLines[#noteLines + 1] = el
-                        elseif (el.tag == "goto" or el.tag == "groundgoto") and el.wx and el.wy then
+                        if (el.tag == "goto" or el.tag == "groundgoto") and el.wx and el.wy then
                             local isSameSpot = lastGotoCoord and (addon.Adapter:WorldDistance(
                                 lastGotoCoord.wx, lastGotoCoord.wy, lastGotoCoord.instance,
                                 el.wx, el.wy, el.instance
@@ -533,18 +529,6 @@ function StepSynthesizer:MergeSameHubSteps(stepsAtSlot)
                             el.step = combined
                             tinsert(combined.elements, el)
                         end
-                    end
-                end
-
-                -- Each distinct chain keeps its own hover/click target, even
-                -- when several quest actions share the same hub stop.
-                local seenChains = {}
-                for _, note in ipairs(noteLines) do
-                    local key = note.rxpbqChainQuestId or note.text
-                    if not seenChains[key] then
-                        seenChains[key] = true
-                        note.step = combined
-                        tinsert(combined.elements, note)
                     end
                 end
 

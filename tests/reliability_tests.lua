@@ -303,7 +303,7 @@ return function(T)
         assert(report:find("Scan scope:",1,true))
     end)
 
-    run("Unresolved rows expose Review and Ignore, and Review expands the reason", function()
+    run("Unresolved rows expose Review and a dismiss control, and Review expands the reason", function()
         local g=guide("UI issue", {".accept 989999 >> Unknown"})
         rxp.currentGuide=rxp.ProcessGuideTable(g)
         BQ:ToggleInspector(true,"guide")
@@ -311,7 +311,7 @@ return function(T)
         for _, row in ipairs(BQ.drawerFrame.rows) do
             if row:IsShown() and row.btn1.label.txt=="Review" then found=row break end
         end
-        assert(found and found.btn2.label.txt=="Ignore")
+        assert(found and found.dismissBtn:IsShown())
         found.btn1.scripts.OnClick()
         assert(BQ.expandedRowKey=="cand:989999")
         assert(found.detailText:IsShown(), "Review must expose a readable explanation")

@@ -42,7 +42,7 @@ You can validate all routing, chain resolution, payoff scanning, and RXP step sy
 .\scripts\run-tests.ps1
 ```
 
-`scripts/run-tests.ps1` automatically finds `lua`, `luajit`, or VS Code's bundled `lua-language-server.exe` runtime and executes `tests/run_tests.lua` (113 offline test suites mocking `RXPGuides`, `QuestieDB`, `QuestXP`, `ZoneDB`, and `HereBeDragons-2.0`). The performance fixture checks heavy-work call counts under a 100-event burst and verifies index budget boundaries. `/gw diagnose` records actual in-game light/full refresh counts and last elapsed milliseconds; offline execution does not measure WoW frame pacing.
+`scripts/run-tests.ps1` automatically finds `lua`, `luajit`, or VS Code's bundled `lua-language-server.exe` runtime and executes `tests/run_tests.lua` (121 offline test suites mocking `RXPGuides`, `QuestieDB`, `QuestXP`, `ZoneDB`, and `HereBeDragons-2.0`). The performance fixture checks heavy-work call counts under a 100-event burst and verifies index budget boundaries. Dismissal fixtures cover class chains, grouped Restore, native warnings, pooled-row cleanup and contextual help spacing. `/gw diagnose` records actual in-game light/full refresh counts and last elapsed milliseconds; offline execution does not measure WoW frame pacing.
 
 ---
 

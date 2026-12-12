@@ -185,12 +185,17 @@ local function ExtractMissedFlightPathSteps(skippedSlices)
                     for _, el in ipairs(st.elements) do
                         if el.tag == "fp" then
                             local key = tostring(el.text or i)
-                            if not seenText[key] then
+                            local guide_key = addon.Reliability:GuideKey(g)
+                            local step_key = tostring(st.stepId or addon.Reliability:Signature(st))
+                            local char = addon.charDb and addon.charDb.char
+                            local dismissed = char and char.dismissedGuideSteps and char.dismissedGuideSteps[guide_key]
+                            if not seenText[key] and not (dismissed and dismissed[step_key]) then
                                 seenText[key] = true
                                 tinsert(fpSteps, {
                                     step = st,
                                     label = el.text or "Get Flight Path",
                                     guideName = g.displayname or g.name,
+                                    guideKey = guide_key, stepKey = step_key,
                                 })
                             end
                             break
@@ -260,7 +265,7 @@ function ChapterBridge:EvaluateBridge(guide, startStep, stepCoords, hopIndex)
     local wrapUpSeen = {}
 
     for _, qid in ipairs(activeQuestIds) do
-        if not Adapter:IsQuestTurnedIn(qid) then
+        if not Adapter:IsQuestTurnedIn(qid) and not addon:IsSuggestionDismissed(qid) then
             local q = Adapter:GetQuestData(qid)
             local qName = (q and q.name) or ("Quest #" .. tostring(qid))
             local isComplete = Adapter:IsQuestComplete(qid)
@@ -376,7 +381,11 @@ function ChapterBridge:EvaluateBridge(guide, startStep, stepCoords, hopIndex)
     local requiredQuests, optionalQuests, departureTurnins = {}, {}, {}
     local destination = addon.RoutePlanner:BuildStepCoordinateMap(targetGuide)[1]
     for _, wq in ipairs(wrapUpQuests) do
-        if wq.kind == "NEXT_PREREQ" or wq.required then
+        if addon:IsSuggestionDismissed(wq.questId) then
+            if wq.kind == "NEXT_PREREQ" or wq.required then
+                blockedIssues[#blockedIssues+1] = addon.Reliability:Issue({questId=wq.questId}, "user_dismissed", "bridge_tasks", wq.questId)
+            end
+        elseif wq.kind == "NEXT_PREREQ" or wq.required then
             requiredQuests[#requiredQuests+1] = wq
             local tasks, code = addon.ChainResolver:BuildQuestStageTasks(wq.questId, refPoint, {}, 9999, wq.includeTurnin)
             if not tasks then
@@ -452,11 +461,11 @@ function ChapterBridge:CheckForOutlevelPrompt(guide, startStep, stepCoords)
     return nil
 end
 
-function ChapterBridge:DismissOutlevelPrompt(guideKey)
+function ChapterBridge:DismissOutlevelPrompt(guideKey, name)
     local char = addon.charDb and addon.charDb.char
     if char and guideKey then
         char.dismissedBridges = char.dismissedBridges or {}
-        char.dismissedBridges[guideKey] = true
+        char.dismissedBridges[guideKey] = name and tostring(name):sub(1,120) or true
     end
     self.pendingPrompt = nil
     if addon.RefreshUI then

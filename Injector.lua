@@ -298,7 +298,7 @@ function Injector:ProcessRuntimeGuide(processedGuide)
         end
         if ignoredQuest then
             cand.decision, cand.inject = "IGNORED", false
-            cand.reasonCode, cand.reason = "manually_ignored", "A quest in this chain was ignored for this character. Restore it to resume weaving."
+            cand.reasonCode, cand.reason = "manually_ignored", "A quest in this chain was dismissed for this character. Restore it to resume weaving."
         elseif excursionQuestSet[cand.targetQuestId] then
             cand.decision = "FORCED"
             cand.inject = false
@@ -493,7 +493,7 @@ function Injector:ProcessRuntimeGuide(processedGuide)
     local attentionCount = addon.GetGuideCardGroups and #addon:GetGuideCardGroups(addon.lastReport).attention or importantSkipCount
     if attentionCount > 0 and profile.chatAlertImportantSkips ~= false and lastAlertedGuideKey ~= guideKey then
         lastAlertedGuideKey = guideKey
-        addon:Notify("%d current-route item(s) need review in %s. Open /gw for the reason and Review / Ignore controls.",
+        addon:Notify("%d current-route item(s) need review in %s. Open /gw for the reason and Review / dismiss controls.",
             attentionCount, tostring(processedGuide.displayname or processedGuide.name))
     elseif profile.chatNotifications and (injectedCount > 0 or pendingCount > 0) then
         if pendingCount > 0 then

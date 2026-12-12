@@ -4,6 +4,7 @@ local R = { generation = 0 }
 addon.Reliability = R
 
 local REASONS = {
+    user_dismissed = "Dismissed for this character. Restore under Dismissed / Not added to include this requirement.",
     legacy_progress_ambiguous = "A previous build saved overlapping step IDs. Review the saved return point before continuing.",
     starter_item_missing = "Requires a quest-start item you do not have. Obtain it first; this pickup has not been woven.",
     required_detour_far = "A prerequisite needs a large or unreachable detour. Review it before changing chapters.",
@@ -118,7 +119,7 @@ function R:RememberManualSkip(button, was_complete)
     local action = char and (step.rxpbqBridge and char.activeBridge or step.rxpbqExcursion and char.activeExcursion)
     if action then
         action.suspended = true
-        self.notice = "Detour paused after a quest was ignored. Restore the quest before Resume, or Discard to keep the original guide."
+        self.notice = "Detour paused after a quest was dismissed. Restore the quest before Resume, or dismiss the detour to keep the original guide."
     end
     local quest = addon.Adapter:GetQuestData(quest_id)
     local payoff = ""
@@ -131,7 +132,7 @@ function R:RememberManualSkip(button, was_complete)
         end
         if payoff ~= "" then break end
     end
-    addon:Notify("Ignored %s.%s Restore in /gw under Ignored / Not added.", quest and quest.name or ("Quest #" .. quest_id),
+    addon:Notify("Dismissed %s.%s Restore in /gw under Dismissed / Not added.", quest and quest.name or ("Quest #" .. quest_id),
         payoff ~= "" and (" Giving up this chain: " .. payoff .. ".") or "")
     addon:SetQuestOverride(quest_id, "ignore")
 end
@@ -389,6 +390,7 @@ function R:CheckLegacyProgress(steps, guide, anchor)
 end
 
 function R:BuildActionStage(task, candidate, guide, usedIds)
+    if addon:IsSuggestionDismissed(task.questId) then return nil, "user_dismissed" end
     local ok, steps, code = addon:SafeCall("SynthesizeActionStage", addon.StepSynthesizer.SynthesizeStepsForTask,
         addon.StepSynthesizer, task, candidate, guide)
     if not ok then return nil, "parser_failed" end

@@ -429,7 +429,7 @@ function DungeonPrep:EvaluateDungeon(dungeonId)
 
     for _, qid in ipairs(d.questIds) do
         local q = Adapter:GetQuestData(qid)
-        if q then
+        if q and not addon:IsSuggestionDismissed(qid) then
             local status = "READY"
             local prereqIds = {}
             local prereqNames = {}
@@ -470,6 +470,11 @@ function DungeonPrep:EvaluateDungeon(dungeonId)
             if status == "READY" and not startAvailable then
                 status = "WAITING_ITEM"
                 readyCount = math_max(0, readyCount - 1)
+            end
+            if addon:IsSuggestionDismissed(qid, prereqIds) then
+                if status=="NEEDS_CHAIN" then needsChainCount=math_max(0,needsChainCount-1) end
+                if status=="READY" then readyCount=math_max(0,readyCount-1) end
+                status="LOCKED"
             end
             if status ~= "LOCKED" then
                 local isQueued = addon:IsDungeonQuestQueued(qid)

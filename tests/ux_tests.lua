@@ -1,21 +1,26 @@
 return function(T)
     local BQ, R, rxp = T.BQ, T.BQ.Reliability, T.rxp
+    local popup
     local function isolated(name, fn)
         T.RunTest(name, function()
             local char, report, timers, time = BQ.charDb.char, BQ.lastReport, _G.C_Timer, _G.GetTime
             local interaction = BQ.questInteractionOpen
             BQ.questInteractionOpen = nil
             local reload, scan = BQ.RequestGuideReload, BQ.RequestAutomaticScan
+            local dialogs,show=_G.StaticPopupDialogs,_G.StaticPopup_Show
+            _G.StaticPopupDialogs={}
+            _G.StaticPopup_Show=function(name,message,_,data) popup={dialog=_G.StaticPopupDialogs[name],message=message,data=data} return popup end
             BQ.charDb.char = {ignoredQuests={},forcedQuests={},dismissedAlerts={}}
             BQ.automaticScanScheduled, BQ.refreshTemplatesPending, BQ.majorScanPending = nil, nil, nil
             fn()
             BQ.charDb.char, BQ.lastReport, _G.C_Timer, _G.GetTime = char, report, timers, time
             BQ.questInteractionOpen = interaction
             BQ.RequestGuideReload, BQ.RequestAutomaticScan = reload, scan
+            _G.StaticPopupDialogs,_G.StaticPopup_Show=dialogs,show
             BQ.automaticScanScheduled, BQ.refreshTemplatesPending, BQ.majorScanPending = nil, nil, nil
         end)
     end
-    isolated("Every unresolved card supports Ignore and Restore without abandoning a quest", function()
+    isolated("Every unresolved card supports a dismissal warning and Restore without abandoning a quest", function()
         local issue=R:Issue({questId=989999,name="Unknown quest",blocksGuide=true},"unknown_quest","test")
         BQ.lastReport={issues={issue},candidates={issue},questLogCount=8,questLogMax=20}
         BQ.RequestGuideReload=function() BQ:PopulateDrawer() end
@@ -24,8 +29,10 @@ return function(T)
         for _, candidate in ipairs(BQ.drawerFrame.rows) do
             if candidate:IsShown() and candidate.btn1.label.txt=="Review" then row=candidate break end
         end
-        assert(row and row.btn2.label.txt=="Ignore")
-        row.btn2.scripts.OnClick()
+        assert(row and row.dismissBtn:IsShown())
+        row.dismissBtn.scripts.OnClick()
+        assert(not BQ:GetQuestOverride(989999),"Dismissing must warn before saving the choice")
+        popup.dialog.OnAccept(nil,popup.data)
         assert(BQ:GetQuestOverride(989999)=="ignore")
         local groups=BQ:GetGuideCardGroups(BQ.lastReport)
         assert(#groups.attention==0 and #groups.hidden==1,"Ignored issue still notifies or duplicates")
@@ -45,24 +52,25 @@ return function(T)
         local found=false
         for _,step in ipairs(result.steps) do
             for _,element in ipairs(step.elements) do
-                if element.rxpbqNote and element.rxpbqChainQuestId==1002 then
+                if element.rxpbqHelp and element.rxpbqHelp.chainQuestId==1002 then
                     found=true
-                    assert(element.text=="|TInterface/GossipFrame/ActiveQuestIcon:12:12|t")
-                    assert(element.tooltip:find("Locations for",1,true) and element.tooltip:find("(this step):",1,true))
-                    assert(element.tooltip:find("Why:",1,true))
-                    assert(element.tooltip:find("Why this weave?",1,true) and element.tooltip:find("Chain:",1,true))
-                    assert(element.tooltip:find(T.quests[1002].name,1,true))
+                    local help=element.rxpbqHelp
+                    assert(element.tag and element.questId,"Help must belong to a quest paragraph")
+                    assert(help.tooltip:find("Locations for",1,true) and help.tooltip:find("(this step):",1,true))
+                    assert(help.tooltip:find("Why:",1,true))
+                    assert(help.tooltip:find("Why this weave?",1,true) and help.tooltip:find("Chain:",1,true))
+                    assert(help.tooltip:find(T.quests[1002].name,1,true))
                     local reason
                     for _,candidate in ipairs(BQ.lastReport.candidates) do if candidate.targetQuestId==1002 then reason=candidate.reason end end
-                    assert(reason and element.tooltip:find(reason,1,true),"Hover omitted the actual routing decision")
+                    assert(reason and help.tooltip:find(reason,1,true),"Hover omitted the actual routing decision")
                 end
             end
         end
         assert(found,"The actual woven prerequisite lacks its hover note")
     end)
-    isolated("Merged hub stops keep a separate clickable note for each distinct chain", function()
+    isolated("Merged hub stops keep contextual help attached to each quest paragraph", function()
         local function step(id,target)
-            local note={rxpbqNote=true,rxpbqChainQuestId=target,text="View chain "..target,tooltip="Reason "..target}
+            local note={tag="accept",questId=id,text="Accept quest",rxpbqHelp={chainQuestId=target,tooltip="Reason "..target}}
             local out={stepId=id,rxpbq={questId=id,targetQuestId=target,stage="accept"},elements={
                 {tag="goto",wx=200,wy=200,instance=0},note,
             }}
@@ -72,12 +80,12 @@ return function(T)
         assert(#merged==1)
         local targets,count={},0
         for _,element in ipairs(merged[1].elements) do
-            if element.rxpbqNote then
-                targets[element.rxpbqChainQuestId]=true count=count+1
-                assert(element.step==merged[1] and element.tooltip)
+            if element.rxpbqHelp then
+                targets[element.rxpbqHelp.chainQuestId]=true count=count+1
+                assert(element.step==merged[1] and element.rxpbqHelp.tooltip and element.questId)
             end
         end
-        assert(count==2 and targets[1002] and targets[2002],"Hub notes lost or duplicated a chain")
+        assert(count==3 and targets[1002] and targets[2002],"Every quest paragraph must retain its own chain reference")
     end)
     isolated("Woven hover shows actual pickup, objective and turn-in locations before the reason", function()
         local zone,authored=BQ.Adapter.GetZoneName,BQ.GuideStepIndex.GetAuthoredStages
@@ -88,7 +96,7 @@ return function(T)
         local candidate={targetQuestId=1002,targetQuestName=T.quests[1002].name,tasks=tasks,chainQuestIds={1001},reason="Required before the next guide quest"}
         local steps=BQ.StepSynthesizer:SynthesizeStepsForTask(tasks[1],candidate,{group="UX"})
         local note
-        for _,element in ipairs(steps[1].elements) do if element.rxpbqNote then note=element end end
+        for _,element in ipairs(steps[1].elements) do if element.rxpbqHelp then note=element.rxpbqHelp end end
         assert(note)
         assert(note.tooltip:find("Pick up (this step): Captain Belgrum: Dun Morogh (10.0, 10.0)",1,true))
         assert(note.tooltip:find("Objectives:",1,true) and note.tooltip:find("(25.0, 10.0)",1,true))
@@ -114,12 +122,12 @@ return function(T)
         local candidate={targetQuestId=id,targetQuestName=task.questName,tasks={task},reason="Missing guide preparation"}
         local steps=BQ.StepSynthesizer:SynthesizeStepsForTask(task,candidate,{group="UX"})
         local note
-        for _,element in ipairs(steps[1].elements) do if element.rxpbqNote then note=element end end
+        for _,element in ipairs(steps[1].elements) do if element.rxpbqHelp then note=element.rxpbqHelp end end
         assert(note.tooltip:find("Turn in (this step): Dun Morogh (50.0, 10.0)",1,true))
         assert(not note.tooltip:find("Previous NPC",1,true) and not note.tooltip:find("(10.0, 10.0)",1,true))
         task.stage="complete" task.objectives={} task.objIndices={1}
         steps=BQ.StepSynthesizer:SynthesizeStepsForTask(task,candidate,{group="UX"})
-        for _,element in ipairs(steps[1].elements) do if element.rxpbqNote then note=element end end
+        for _,element in ipairs(steps[1].elements) do if element.rxpbqHelp then note=element.rxpbqHelp end end
         assert(note.tooltip:find("Objectives (this step): Location unavailable",1,true))
         T.quests[id]=old
         BQ.Adapter.GetZoneName,BQ.GuideStepIndex.GetAuthoredStages=zone,authored
@@ -137,13 +145,14 @@ return function(T)
             return frame
         end
         BQ.OpenChainLootWindow=function(_,quest_id) selected=quest_id end
-        local row={GetFrameLevel=function() return 10 end,element={rxpbqNote=true,rxpbqChainQuestId=1002,tooltip="Needed for the next quest"}}
+        local row={GetFrameLevel=function() return 10 end,element={tag="accept",questId=1001,rxpbqHelp={chainQuestId=1002,tooltip="Needed for the next quest"}}}
         BQ:BindWovenNoteRow(row)
         local button=row.guideWeaverNoteButton
         assert(button and button:IsShown())
         assert(button.width==16 and button.height==16,"Hover/click target must stay compact")
         button.scripts.OnEnter(button)
-        assert(shown and lines[1]==row.element.tooltip)
+        assert(button.label.txt=="|cff55ddff?|r","Help must use GuideWeaver blue")
+        assert(shown and lines[1]==row.element.rxpbqHelp.tooltip)
         button.scripts.OnClick()
         assert(selected==1002)
         button.scripts.OnLeave(button) assert(not shown)
@@ -151,7 +160,7 @@ return function(T)
         BQ:BindWovenNoteRow(row)
         assert(not button:IsShown())
         selected=nil button.scripts.OnClick() assert(not selected)
-        row.element={rxpbqNote=true,rxpbqChainQuestId=2002,tooltip="Another chain"}
+        row.element={rxpbqHelp={chainQuestId=2002,tooltip="Another chain"}}
         BQ:BindWovenNoteRow(row)
         assert(row.guideWeaverNoteButton==button and button:IsShown())
         button.scripts.OnClick() assert(selected==2002)

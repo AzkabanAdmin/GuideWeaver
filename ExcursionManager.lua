@@ -203,7 +203,7 @@ function ExcursionManager:ScanAvailableClassChains(refPoint, currentSchedule, st
 
     local rawRoots = {}
     for _, qid in ipairs(ids) do
-        if not Adapter:IsQuestTurnedIn(qid) then
+        if not Adapter:IsQuestTurnedIn(qid) and not addon:IsSuggestionDismissed(qid) then
             local onQuest = Adapter:IsOnQuest(qid)
             local eligible = onQuest or (Adapter:IsQuestIntrinsicallyEligible(qid) and AreImmediatePrereqsSatisfied(qid))
             if eligible then
@@ -265,7 +265,7 @@ function ExcursionManager:ScanAvailableClassChains(refPoint, currentSchedule, st
                 end
             end
             local fullIds = self:TraceDoableForwardChain(r.questId, refPoint)
-            if #fullIds > 0 then
+            if #fullIds > 0 and not addon:IsSuggestionDismissed(r.questId, fullIds) then
                 local totalXP = 0
                 local anyOnQuest = r.isOnQuest or false
                 for _, cid in ipairs(fullIds) do
@@ -288,6 +288,14 @@ function ExcursionManager:ScanAvailableClassChains(refPoint, currentSchedule, st
     end
 
     return results
+end
+
+function ExcursionManager:GetVisibleClassChains()
+    local visible = {}
+    for _, chain in ipairs(self.availableClassChains or {}) do
+        if not addon:IsSuggestionDismissed(chain.questId, chain.chainQuestIds) then visible[#visible+1]=chain end
+    end
+    return visible
 end
 
 -- Checks if a newly unlocked Class Quest milestone should trigger the optional mini-popup
@@ -440,6 +448,10 @@ function ExcursionManager:StartExcursion(rootQuestId)
     local char = addon.charDb and addon.charDb.char
     rootQuestId = tonumber(rootQuestId)
     if not (rxp and char and rootQuestId) then return false end
+    if addon:IsSuggestionDismissed(rootQuestId) then
+        addon:Notify("This suggestion is dismissed. Restore it under Dismissed / Not added before starting its detour.")
+        return false
+    end
     if char.activeBridge or (char.activeExcursion and char.activeExcursion.suspended) then
         addon:Notify("Resume or cancel the saved detour before starting another excursion.")
         return false

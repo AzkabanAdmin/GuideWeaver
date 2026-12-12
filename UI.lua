@@ -48,7 +48,7 @@ local STATUS_LABELS = {
     PENDING_PROMPT   = "|cffffcc33Awaiting Approval|r",
     RECOMMENDED_SKIP = "|cffff9933Far Chain (Your Call)|r",
     SKIPPED          = "|cff999999Skipped|r",
-    IGNORED          = "|cffff6666Ignored|r",
+    IGNORED          = "|cffff6666Dismissed|r",
 }
 
 local DRAWER_WIDTH = 360
@@ -146,6 +146,54 @@ local function CreateMiniPillButton(parent, width, height, text)
     end)
 
     return btn
+end
+
+function addon:ConfirmSuggestionDismissal(item)
+    if not (_G.StaticPopupDialogs and _G.StaticPopup_Show) then return false end
+    local ids = {}
+    for _, id in ipairs(item.chainQuestIds or {}) do ids[#ids+1]=id end
+    local quest_id, name, accept = item.questId, item.name or "this suggestion", item.onConfirm
+    local warning = "Dismiss " .. name .. " for this character?\n\n"
+        .. (item.warning or "GuideWeaver will stop suggesting and weaving this work. It may unlock abilities, rewards or later quests.")
+    if item.payoff and item.payoff ~= "" then warning=warning.."\n\nChain payoff: "..item.payoff end
+    warning=warning.."\n\nQuests stay in your log. Original RestedXP steps stay unchanged. "
+        .. (item.restoreHint or "Restore suggestions under Dismissed / Not added.")
+    _G.StaticPopupDialogs.GUIDEWEAVER_DISMISS = {
+        text="%s", button1="Dismiss", button2="Keep", showAlert=true, timeout=0, whileDead=true, hideOnEscape=true,
+        OnAccept=function(_, data) data.accept() end,
+    }
+    _G.StaticPopup_Show("GUIDEWEAVER_DISMISS", warning, nil, {accept=function()
+        if accept then accept() else addon:DismissQuestSuggestion(quest_id, ids, name) end
+    end})
+    return true
+end
+
+local function BindDismissButton(row, item)
+    row.dismissBtn.tooltipText = "Dismiss this suggestion (shows consequences first)"
+    row.dismissBtn:SetScript("OnClick", function() addon:ConfirmSuggestionDismissal(item) end)
+    row.dismissBtn:Show()
+end
+
+local function ResetDrawerRow(row)
+    row:SetHeight(ROW_COLLAPSED_HEIGHT - 2)
+    row:SetScript("OnClick", nil) row:SetScript("OnEnter", nil)
+    row.sub:SetWordWrap(false)
+    if row.sub.SetHeight then row.sub:SetHeight(0) end
+    for _, key in ipairs({"btn1","btn2","dismissBtn","detailDiv","detailText","detailBtn1","detailBtn2"}) do
+        if row[key] then row[key]:Hide() end
+    end
+    for _, pill in ipairs(row.itemPills or {}) do pill:Hide() end
+end
+
+local function LayoutRowActions(row)
+    local gap = row.dismissBtn:IsShown() and 24 or 3
+    row.btn1:ClearAllPoints() row.btn1:SetPoint("TOPRIGHT", row, "TOPRIGHT", -gap, -3)
+    row.btn2:ClearAllPoints() row.btn2:SetPoint("RIGHT", row.btn1, "LEFT", -3, 0)
+    local reserved = gap + 8
+    for _, button in ipairs({row.btn1,row.btn2}) do
+        if button:IsShown() then reserved=reserved+(button.GetWidth and button:GetWidth() or button.width or 50)+3 end
+    end
+    row.title:SetWidth(DRAWER_WIDTH - 32 - reserved)
 end
 
 local function FormatCompactXP(xp)
@@ -273,7 +321,7 @@ end
 
 local function BuildPlainCandidateSubtitle(cand)
     if addon:GetQuestOverride(cand.targetQuestId) == "ignore" or addon:IsAlertDismissed(cand.targetQuestId) or cand.decision == "IGNORED" then
-        return "Ignored for this character; Restore to reconsider"
+        return "Dismissed for this character; Restore to reconsider"
     end
     if cand.decision == "UNRESOLVED" then
         return cand.reason or addon.Reliability:Reason(cand.reasonCode)
@@ -606,7 +654,7 @@ function addon:ShowQuickMenu(anchorBtn)
         })
     end
 
-    local classChains = self.ExcursionManager and self.ExcursionManager.availableClassChains or {}
+    local classChains = self.ExcursionManager and self.ExcursionManager:GetVisibleClassChains() or {}
     for _, cc in ipairs(classChains) do
         if not (self.ExcursionManager and self.ExcursionManager:IsChainInActiveExcursion(cc.questId)) then
             local mName = tostring(cc.name)
@@ -714,7 +762,7 @@ function addon:InitializeUI()
             end
         end
 
-        local cChains = addon.ExcursionManager and addon.ExcursionManager.availableClassChains or {}
+        local cChains = addon.ExcursionManager and addon.ExcursionManager:GetVisibleClassChains() or {}
         if #cChains > 0 then
             _G.GameTooltip:AddLine(fmt("* %d Class Quest chain(s) available", #cChains), 0.4, 1.0, 0.82)
         end
@@ -1029,6 +1077,9 @@ local function AcquireDrawerRow(drawer, index)
 
     row.btn2 = CreateMiniPillButton(row, 42, 15, "")
     row.btn2:SetPoint("RIGHT", row.btn1, "LEFT", -2, 0)
+    row.dismissBtn = CreateMiniPillButton(row, 18, 18, "|cff88bbcc×|r")
+    row.dismissBtn:SetBackdrop(nil)
+    row.dismissBtn:SetPoint("TOPRIGHT", row, "TOPRIGHT", -2, -1)
 
     -- Inline Expandable Detail Section (hidden when collapsed)
     local detailDiv = row:CreateTexture(nil, "ARTWORK")
@@ -1115,6 +1166,7 @@ local function AcquireInlineItemPill(row, idx)
 end
 
 local function ConfigureRowExpansion(row, rowKey, questId, detailOpts, styleKey, onHoverFn)
+    LayoutRowActions(row)
     local isExpanded = (rowKey ~= nil and addon.expandedRowKey == rowKey)
     ApplyCardStyle(row, styleKey, isExpanded)
 
@@ -1259,7 +1311,18 @@ end
 -- One classification drives both cards and notification counts.
 function addon:GetGuideCardGroups(report, statusOnly)
     local groups = {attention={}, woven={}, optional={}, hidden={}}
-    local raw, seen, listed = {}, {}, {}
+    local raw, seen, listed, dismissed_groups = {}, {}, {}, {}
+    local function add_dismissed_group(id)
+        local root, group = self:GetDismissedQuestGroup(id)
+        if not group then return false end
+        listed[root] = true
+        if not dismissed_groups[root] and not statusOnly then
+            dismissed_groups[root] = true
+            groups.hidden[#groups.hidden+1]={targetQuestId=root,targetQuestName=group.name,chainQuestIds=group.questIds,
+                decision="IGNORED",inject=false,reason="Dismissed for this character. Restore resumes suggestions; no quest was abandoned."}
+        end
+        return true
+    end
     for _, c in ipairs(report and report.issues or {}) do
         raw[#raw+1] = c
         seen[c.targetQuestId] = true
@@ -1269,7 +1332,7 @@ function addon:GetGuideCardGroups(report, statusOnly)
     end
     for _, c in ipairs(raw) do
         listed[c.targetQuestId] = true
-        if not c.liveCompleted then
+        if not c.liveCompleted and not add_dismissed_group(c.targetQuestId) then
         local ignored = self:GetQuestOverride(c.targetQuestId) == "ignore" or self:IsAlertDismissed(c.targetQuestId)
         local bucket
         if ignored or c.decision == "IGNORED" then bucket = groups.hidden
@@ -1288,10 +1351,22 @@ function addon:GetGuideCardGroups(report, statusOnly)
         for id, ignored in pairs(choices) do
             if ignored and not listed[id] then
                 listed[id] = true
+                if not add_dismissed_group(id) then
                 local quest = self.Adapter:GetQuestData(id)
                 groups.hidden[#groups.hidden+1] = {targetQuestId=id, targetQuestName=quest and quest.name or ("Quest #" .. id),
                     decision="IGNORED", inject=false, chainQuestIds={},
-                    reason="Ignored for this character. Restore resumes automatic checks; no quest was abandoned."}
+                    reason="Dismissed for this character. Restore resumes suggestions; no quest was abandoned."}
+                end
+            end
+        end
+    end
+    if not statusOnly then
+        for key, name in pairs(char.dismissedBridges or {}) do
+            if type(name)=="string" then groups.hidden[#groups.hidden+1]={dismissalKind="bridge",guideKey=key,targetQuestName=name,decision="IGNORED"} end
+        end
+        for guide_key, steps in pairs(char.dismissedGuideSteps or {}) do
+            for step_key, name in pairs(steps) do
+                groups.hidden[#groups.hidden+1]={dismissalKind="step",guideKey=guide_key,stepKey=step_key,targetQuestName=name,decision="IGNORED"}
             end
         end
     end
@@ -1350,9 +1425,8 @@ function addon:PopulateDrawer()
     local function NextRowAtCurrentY()
         rowCursor = rowCursor + 1
         local row = AcquireDrawerRow(d, rowCursor)
+        ResetDrawerRow(row)
         row:SetPoint("TOPLEFT", d.content, "TOPLEFT", 0, -yOffset)
-        row.btn1:Hide()
-        row.btn2:Hide()
         return row
     end
 
@@ -1368,7 +1442,7 @@ function addon:PopulateDrawer()
         local excMgr = addon.ExcursionManager
         local activeExc = excMgr and excMgr:GetActiveExcursion()
         local excRoots = (excMgr and activeExc) and excMgr:GetExcursionRootIds(activeExc) or {}
-        local allClassChains = (excMgr and excMgr.availableClassChains) or {}
+        local allClassChains = (excMgr and excMgr:GetVisibleClassChains()) or {}
 
         -- Filter available Class Chains not already inside `activeExc`
         local pendingClassChains = {}
@@ -1417,11 +1491,6 @@ function addon:PopulateDrawer()
                     row.btn1:SetScript("OnClick", function() excMgr:CancelExcursion() end)
                     row.btn1:Show()
 
-                    row.btn2.label:SetText("Drop")
-                    row.btn2:SetWidth(36)
-                    row.btn2.tooltipText = "Remove just this chain from the active excursion"
-                    row.btn2:SetScript("OnClick", function() excMgr:RemoveFromExcursion(rid) end)
-                    row.btn2:Show()
                     row.title:SetWidth(rowW - 96)
                 else
                     row.btn1.label:SetText("|cffff8888Return|r")
@@ -1431,6 +1500,9 @@ function addon:PopulateDrawer()
                     row.btn1:Show()
                     row.title:SetWidth(rowW - 56)
                 end
+
+                BindDismissButton(row, {questId=rid,name=qTitle,chainQuestIds=chainIds,
+                    warning="This ends this chain's excursion and stops suggesting it. Other stacked chains stay active. You may miss its abilities, rewards or follow-ups."})
 
                 local adv = ConfigureRowExpansion(row, "exc:" .. tostring(rid), rid, {
                     chainQuestIds = (#chainIds > 0) and chainIds or { rid },
@@ -1475,6 +1547,8 @@ function addon:PopulateDrawer()
                 end)
                 row.btn2:Show()
                 row.title:SetWidth(rowW - 102)
+                BindDismissButton(row, {questId=qid,name=cc.name,chainQuestIds=cc.chainQuestIds,
+                    warning="This removes the class-chain suggestion and its queued weave. The chain may grant class abilities or unlock later quests. If you already have its ability, you can choose to dismiss it."})
 
                 local adv = ConfigureRowExpansion(row, "cc:" .. tostring(qid), qid, {
                     chainQuestIds = cc.chainQuestIds,
@@ -1489,6 +1563,20 @@ function addon:PopulateDrawer()
 
         local function RenderCandidateRow(cand, styleKey)
             local row = NextRowAtCurrentY()
+            if cand.dismissalKind then
+                row.title:SetText(cand.targetQuestName)
+                row.sub:SetText("Dismissed for this character")
+                row.btn1.label:SetText("Restore") row.btn1:SetWidth(52)
+                row.btn1:SetScript("OnClick", function()
+                    local char=addon.charDb.char
+                    if cand.dismissalKind=="bridge" then char.dismissedBridges[cand.guideKey]=nil
+                    else char.dismissedGuideSteps[cand.guideKey][cand.stepKey]=nil end
+                    addon:RequestGuideReload() addon:RefreshUI()
+                end)
+                row.btn1:Show()
+                yOffset=yOffset+ConfigureRowExpansion(row,nil,nil,nil,"muted")
+                return
+            end
             local dot = cand.previewSuppressed and "|cff66ccff||r" or (STATUS_SHORT[cand.decision] or "-")
             local badge = cand.isClassQuest and "|cff66ddff[Class]|r "
                 or (cand.isDungeon and "|cffcc88ff[Dung]|r "
@@ -1508,19 +1596,25 @@ function addon:PopulateDrawer()
                 addon:PopulateDrawer()
             end)
             row.btn1:Show()
-            row.btn2.label:SetText(ignored and "Restore" or "Ignore")
+            row.btn2.label:SetText("Restore")
             row.btn2:SetWidth(52)
             row.btn2.tooltipText = ignored and "Restore automatic handling and show this quest again" or
-                "Ignore for this character and remove its added steps. Restore under Ignored / Not added. This does not abandon the quest."
+                "Dismiss for this character and remove its added steps. Restore under Dismissed / Not added. Quests stay in your log."
             row.btn2:SetScript("OnClick", function()
                 if ignored then
-                    for _, id in ipairs(cand.chainQuestIds or {}) do
-                        if addon:GetQuestOverride(id) == "ignore" then addon:SetQuestOverride(id, nil) end
+                    local _, group=addon:GetDismissedQuestGroup(cand.targetQuestId)
+                    if not group then
+                        for _, id in ipairs(cand.chainQuestIds or {}) do
+                            if addon:GetQuestOverride(id) == "ignore" then addon:SetQuestOverride(id, nil) end
+                        end
                     end
                     addon:SetQuestOverride(cand.targetQuestId, nil)
-                else addon:SetQuestOverride(cand.targetQuestId, "ignore") end
+                end
             end)
-            row.btn2:Show()
+            if ignored then row.btn2:Show()
+            else BindDismissButton(row, {questId=cand.targetQuestId,name=cand.targetQuestName,
+                payoff=cand.payoff and cand.payoff.summaryText,
+                warning=cand.blocksGuide and "This stops weaving the preparation for this guide quest. The quest or a later chain may remain unavailable until its prerequisites are met." or nil}) end
             row.title:SetWidth(rowW - 118)
 
             local rewardLabels = {}
@@ -1559,10 +1653,14 @@ function addon:PopulateDrawer()
             row.btn1:SetWidth(50)
             row.btn1:SetScript("OnClick", function() addon:ResumeRecovery(addon.Reliability.confirmApproximate) end)
             if addon.Reliability.pendingRestore or activeExc or (addon.ChapterBridge and addon.ChapterBridge:GetActiveBridge()) then row.btn1:Show() end
-            row.btn2.label:SetText("Dismiss") row.btn2:SetWidth(48)
-            row.btn2:SetScript("OnClick", function() addon:DiscardRecovery() end)
-            row.btn2:Show()
-            yOffset = yOffset + ROW_COLLAPSED_HEIGHT
+            BindDismissButton(row, {name="the saved return point",onConfirm=function() addon:DiscardRecovery() end,
+                warning="This discards the saved detour/return point and keeps your current guide position. Automatic return will no longer be available.",
+                restoreHint="The discarded return point cannot be restored."})
+            ConfigureRowExpansion(row, nil, nil, nil, "decision")
+            row.sub:SetWordWrap(true)
+            local height = row.sub.GetStringHeight and row.sub:GetStringHeight() or math_ceil(#StripColorCodes(addon.Reliability.notice)/48)*12
+            row:SetHeight(26 + math_max(12,height) + 6)
+            yOffset = yOffset + 26 + math_max(12,height) + 9
         end
         table.sort(decisionList, function(a,b)
             if (a.decision == "UNRESOLVED") ~= (b.decision == "UNRESOLVED") then return a.decision == "UNRESOLVED" end
@@ -1599,7 +1697,7 @@ function addon:PopulateDrawer()
         if #skippedList > 0 then
             local arrow = self.showSkippedInDrawer and "v" or ">"
             local hint = self.showSkippedInDrawer and "Click to collapse" or "Click to inspect"
-            AddSectionHeader(fmt("|cff99aabb%s IGNORED / NOT ADDED (%d)|r |cff667788- %s|r", arrow, #skippedList, hint), function()
+            AddSectionHeader(fmt("|cff99aabb%s DISMISSED / NOT ADDED (%d)|r |cff667788- %s|r", arrow, #skippedList, hint), function()
                 self.showSkippedInDrawer = not self.showSkippedInDrawer
                 self:PopulateDrawer()
             end)
@@ -1631,6 +1729,16 @@ function addon:PopulateDrawer()
         end
 
         local activeBr = addon.ChapterBridge:GetActiveBridge()
+        local guide_key=addon.Reliability:GuideKey(curGuide)
+        local char=addon.charDb and addon.charDb.char
+        if not activeBr and char and char.dismissedBridges and type(char.dismissedBridges[guide_key])=="string" then
+            d.dungTitle:SetText("Chapter bridge dismissed")
+            d.subActionBtn.label:SetText("Restore")
+            d.subActionBtn:SetScript("OnClick", function() char.dismissedBridges[guide_key]=nil addon:RequestGuideReload() addon:PopulateDrawer() end)
+            d.emptyText:SetText("This suggestion is dismissed for your character. Restore it to review preparation for the next chapter.")
+            d.emptyText:Show() d.content:SetHeight(80)
+            return
+        end
         local stepCoords = addon.RoutePlanner:BuildStepCoordinateMap(curGuide)
         local startStep = 1
         if rxp.GetGuideProgress then
@@ -1675,6 +1783,12 @@ function addon:PopulateDrawer()
             or (#required + #departure == 0 and "No catch-up needed. Other quests stay in your log."
             or string.format("%d required + %d nearby turn-in(s), then change chapter.", #required, #departure)))
         summary.title:SetWidth(rowW - 14)
+        BindDismissButton(summary, {name="Chapter bridge to "..tostring(eval.targetInfo.displayName),
+            warning="This dismisses the chapter-bridge suggestion and ends its active detour. Stay in your current guide; later chapters may still need their prerequisites.",onConfirm=function()
+                addon.ChapterBridge:DismissOutlevelPrompt(guide_key,"Chapter bridge to "..tostring(eval.targetInfo.displayName))
+                if activeBr then addon.ChapterBridge:CancelBridge() end
+                addon:RefreshUI()
+            end})
         yOffset = yOffset + ConfigureRowExpansion(summary, nil, nil, nil, "decision")
         if #blocked > 0 then
             AddSectionHeader("|cffffbb44RESOLVE BEFORE STARTING|r")
@@ -1685,6 +1799,10 @@ function addon:PopulateDrawer()
                 row.title:SetText(q and q.name or "Unverified prerequisite")
                 row.title:SetWidth(rowW - 14)
                 row.sub:SetText(issue.reason)
+                if addon:IsSuggestionDismissed(qid) then
+                    row.btn1.label:SetText("Restore") row.btn1:SetWidth(52)
+                    row.btn1:SetScript("OnClick",function() addon:SetQuestOverride(qid,nil) end) row.btn1:Show()
+                else BindDismissButton(row,{questId=qid,name=q and q.name or "this prerequisite",warning="This hides the preparation quest. Automatic chapter transition stays blocked while a required prerequisite is dismissed."}) end
                 yOffset = yOffset + ConfigureRowExpansion(row, "bri:" .. tostring(qid), qid, {whyText=issue.reason}, "decision")
             end
         end
@@ -1695,6 +1813,7 @@ function addon:PopulateDrawer()
                 row.title:SetText(item.name)
                 row.title:SetWidth(rowW - 14)
                 row.sub:SetText(item.reason)
+                BindDismissButton(row,{questId=item.questId,name=item.name,warning="This hides this required preparation. The next chapter may remain unavailable; automatic Bridge transition will stop until you restore the requirement."})
                 yOffset = yOffset + ConfigureRowExpansion(row, "brw:"..item.questId, item.questId, {whyText=item.reason}, "woven")
             end
         end
@@ -1704,6 +1823,7 @@ function addon:PopulateDrawer()
                 local row = NextRowAtCurrentY()
                 row.title:SetText(item.name) row.title:SetWidth(rowW - 14)
                 row.sub:SetText("Complete in your quest log. Turn in before leaving.")
+                BindDismissButton(row,{questId=item.questId,name=item.name})
                 yOffset = yOffset + ConfigureRowExpansion(row, "brt:"..item.questId, item.questId, {whyText=item.reason}, "ready")
             end
         end
@@ -1717,12 +1837,20 @@ function addon:PopulateDrawer()
                     local row = NextRowAtCurrentY()
                     row.title:SetText(item.name) row.title:SetWidth(rowW - 14)
                     row.sub:SetText("Optional: " .. item.reason)
+                    BindDismissButton(row,{questId=item.questId,name=item.name})
                     yOffset = yOffset + ConfigureRowExpansion(row, "bro:"..item.questId, item.questId, {whyText=item.reason}, "ready")
                 end
                 for _, fp in ipairs(eval.missedFPs) do
                     local row = NextRowAtCurrentY()
                     row.title:SetText(fp.label) row.title:SetWidth(rowW - 14)
                     row.sub:SetText("Optional guide flight path; check whether you already know it.")
+                    BindDismissButton(row,{name=fp.label,warning="GuideWeaver will stop adding this optional flight-path stop. You can still learn the flight path yourself.",onConfirm=function()
+                        local char=addon.charDb.char
+                        char.dismissedGuideSteps=char.dismissedGuideSteps or {}
+                        char.dismissedGuideSteps[fp.guideKey]=char.dismissedGuideSteps[fp.guideKey] or {}
+                        char.dismissedGuideSteps[fp.guideKey][fp.stepKey]=tostring(fp.label):sub(1,120)
+                        addon:RequestGuideReload() addon:PopulateDrawer()
+                    end})
                     yOffset = yOffset + ConfigureRowExpansion(row, nil, nil, nil, "ready")
                 end
             end
@@ -1737,11 +1865,7 @@ function addon:PopulateDrawer()
                     local row = NextRowAtCurrentY()
                     row.title:SetText(item.name) row.title:SetWidth(rowW-52)
                     row.sub:SetText("Not used by this chapter. Keep unless you choose otherwise.")
-                    row.btn1.label:SetText("Drop") row.btn1:SetWidth(40)
-                    row.btn1:SetScript("OnClick", function()
-                        if addon.Adapter:AbandonQuestById(item.questId) then addon:RequestGuideReload() end
-                    end)
-                    row.btn1:Show()
+                    BindDismissButton(row,{questId=item.questId,name=item.name,warning="This hides this optional cleanup suggestion. The quest stays in your quest log."})
                     yOffset = yOffset + ConfigureRowExpansion(row,"bra:"..item.questId,item.questId,{whyText=item.reason},"muted")
                 end
             end
@@ -1885,6 +2009,8 @@ function addon:PopulateDrawer()
             local fullChain = {}
             for _, pid in ipairs(entry.prereqIds or {}) do tinsert(fullChain, pid) end
             tinsert(fullChain, entry.questId)
+            if entry.status~="DONE" then BindDismissButton(row,{questId=entry.questId,name=entry.name,
+                warning="This hides this dungeon suggestion and removes its queued preparation. You may miss this quest's XP, loot or dungeon follow-ups."}) end
 
             local firstPrereq = entry.prereqIds and entry.prereqIds[1] or nil
             local adv = ConfigureRowExpansion(row, "dung:" .. tostring(entry.questId), entry.questId, {
@@ -1953,9 +2079,10 @@ function addon:EnsureMilestonePopup()
     sub:SetWordWrap(false)
     p.sub = sub
 
-    local closeBtn = CreateMiniPillButton(p, 18, 16, "x")
+    local closeBtn = CreateMiniPillButton(p, 18, 16, "|cff88bbcc×|r")
+    closeBtn:SetBackdrop(nil)
     closeBtn:SetPoint("TOPRIGHT", p, "TOPRIGHT", -4, -4)
-    closeBtn.tooltipText = "Dismiss for now (still available in the side tab)"
+    closeBtn.tooltipText = "Dismiss this suggestion (shows consequences first)"
     p.closeBtn = closeBtn
 
     local laterBtn = CreateMiniPillButton(p, 52, 17, "Weave")
@@ -2007,8 +2134,8 @@ function addon:RefreshMilestonePopup(anchor, profile)
             addon.ExcursionManager:DeferMilestoneToRoute(milestone)
         end)
         p.closeBtn:SetScript("OnClick", function()
-            p:Hide()
-            addon.ExcursionManager:DismissMilestone(milestone.rootQuestId)
+            addon:ConfirmSuggestionDismissal({questId=milestone.rootQuestId,name=milestone.name,chainQuestIds=milestone.chainQuestIds,
+                warning="This hides this class chain and removes its queued weave. It may unlock class abilities, rewards or later quests."})
         end)
     elseif bridgePrompt then
         ApplyDarkBackdrop(p, 0.06, 0.09, 0.11, 0.96, 0.88, 0.72, 0.25, 0.92)
@@ -2027,8 +2154,9 @@ function addon:RefreshMilestonePopup(anchor, profile)
             addon:ToggleInspector(true, "bridge")
         end)
         p.closeBtn:SetScript("OnClick", function()
-            p:Hide()
-            addon.ChapterBridge:DismissOutlevelPrompt(bridgePrompt.guideKey)
+            addon:ConfirmSuggestionDismissal({name="Chapter bridge to "..bridgePrompt.targetDisplay,onConfirm=function()
+                addon.ChapterBridge:DismissOutlevelPrompt(bridgePrompt.guideKey,"Chapter bridge to "..bridgePrompt.targetDisplay)
+            end})
         end)
     end
 
@@ -2074,7 +2202,7 @@ function addon:RefreshUI(statusOnly)
         local activeExc = self.ExcursionManager and self.ExcursionManager:GetActiveExcursion()
         local activeBr = self.ChapterBridge and self.ChapterBridge:GetActiveBridge()
         local milestone = (profile.milestonePopupMode ~= "off") and self.ExcursionManager and self.ExcursionManager.pendingMilestone or nil
-        local availClassCount = self.ExcursionManager and self.ExcursionManager.availableClassChains and #self.ExcursionManager.availableClassChains or 0
+        local availClassCount = self.ExcursionManager and #self.ExcursionManager:GetVisibleClassChains() or 0
         local bridgePrompt = (profile.outlevelPopupMode ~= "off") and self.ChapterBridge and self.ChapterBridge.pendingPrompt or nil
         local hasActivity = (activeBr ~= nil or activeExc ~= nil or milestone ~= nil or availClassCount > 0 or bridgePrompt ~= nil or inj > 0 or held > 0 or pend > 0 or impSkip > 0 or qDung > 0 or qClass > 0 or self.previewStockMode)
 
@@ -2425,12 +2553,50 @@ local function AcquireVisualLootCard(frame, idx)
     return card
 end
 
--- A note-only overlay leaves RXP's quest checkboxes, quest links and drag
--- handlers alone. Rebind its visibility whenever a pooled row is reused.
+-- Reserve the right edge before native RXP measures/wraps the paragraph.
+-- Track native dimensions so pooled rows restore their full width on reuse.
+local function BindWovenHelpSpacing(row)
+    local text = row.text
+    if not text or not _G.hooksecurefunc then return end
+    local function apply()
+        if row.guideWeaverSpacingGuard then return end
+        row.guideWeaverSpacingGuard=true
+        local inset = row.element and row.element.rxpbqHelp and 18 or 0
+        local point=row.guideWeaverNativeRight
+        if point then text:SetPoint(point[1],point[2],point[3],point[4]-inset,point[5]) end
+        if row.guideWeaverNativeWidth then text:SetWidth(math_max(1,row.guideWeaverNativeWidth-inset)) end
+        row.guideWeaverSpacingGuard=nil
+    end
+    if not row.guideWeaverSpacingHook then
+        row.guideWeaverSpacingHook=true
+        _G.hooksecurefunc(text,"SetPoint",function(_,point,relative,a,b,c)
+            if row.guideWeaverSpacingGuard or (point~="RIGHT" and point~="TOPRIGHT") then return end
+            if type(a)=="number" then row.guideWeaverNativeRight={point,relative,point,a,b or 0}
+            else row.guideWeaverNativeRight={point,relative,a or point,b or 0,c or 0} end
+            apply()
+        end)
+        _G.hooksecurefunc(text,"SetWidth",function(_,width)
+            if row.guideWeaverSpacingGuard then return end
+            row.guideWeaverNativeWidth=width
+            apply()
+        end)
+        if text.GetNumPoints and text.GetPoint then
+            for i=1,text:GetNumPoints() do
+                local point,relative,relative_point,x,y=text:GetPoint(i)
+                if point=="RIGHT" or point=="TOPRIGHT" then row.guideWeaverNativeRight={point,relative,relative_point,x or 0,y or 0} end
+            end
+        end
+    end
+    apply()
+end
+
+-- A blue help mark belongs to its actual quest paragraph, including merged
+-- steps. Only its small top-right target intercepts clicks.
 function addon:BindWovenNoteRow(row)
     if not row then return end
     local element = row.element
-    local is_note = element and element.rxpbqNote and element.rxpbqChainQuestId
+    local is_note = element and element.rxpbqHelp
+    BindWovenHelpSpacing(row)
     local button = row.guideWeaverNoteButton
     if button and _G.GameTooltip and not _G.GameTooltip:IsForbidden() and _G.GameTooltip:GetOwner() == button then
         _G.GameTooltip:Hide()
@@ -2442,11 +2608,14 @@ function addon:BindWovenNoteRow(row)
     if not button then
         button = _G.CreateFrame("Button", nil, row)
         button:SetSize(16, 16)
-        button:SetPoint("LEFT", row.text or row, "LEFT", 0, 0)
+        button:SetPoint("TOPRIGHT", row, "TOPRIGHT", -2, -1)
         button:SetFrameLevel(row:GetFrameLevel() + 4)
+        button.label=button:CreateFontString(nil,"OVERLAY","GameFontNormalSmall")
+        button.label:SetPoint("CENTER",button,"CENTER",0,0)
+        button.label:SetText("|cff55ddff?|r")
         button:SetScript("OnEnter", function(owner)
-            local note = row.element
-            if not (note and note.rxpbqNote and _G.GameTooltip and not _G.GameTooltip:IsForbidden()) then return end
+            local note = row.element and row.element.rxpbqHelp
+            if not (note and _G.GameTooltip and not _G.GameTooltip:IsForbidden()) then return end
             _G.GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
             _G.GameTooltip:ClearLines()
             _G.GameTooltip:AddLine(note.tooltip, 0.85, 0.92, 1, true)
@@ -2458,12 +2627,12 @@ function addon:BindWovenNoteRow(row)
             end
         end)
         button:SetScript("OnClick", function()
-            local note = row.element
-            if note and note.rxpbqNote and note.rxpbqChainQuestId then
+            local note = row.element and row.element.rxpbqHelp
+            if note and note.chainQuestId then
                 if _G.GameTooltip and not _G.GameTooltip:IsForbidden() and _G.GameTooltip:GetOwner() == button then
                     _G.GameTooltip:Hide()
                 end
-                addon:OpenChainLootWindow(note.rxpbqChainQuestId)
+                addon:OpenChainLootWindow(note.chainQuestId)
             end
         end)
         row.guideWeaverNoteButton = button

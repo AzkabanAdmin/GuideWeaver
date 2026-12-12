@@ -66,6 +66,7 @@ addon.DEFAULTS = {
         dismissedAlerts = {},            -- [questId] = true
         dismissedMilestones = {},        -- [questId] = true (milestone popup dismissed)
         dismissedBridges = {},           -- [guideKey] = true (outlevel prompt dismissed for guide)
+        dismissedGuideSteps = {},        -- [guideKey][stepId] = label (optional GuideWeaver extras only)
         approvedGuides = {},             -- [guideKey] = { [targetQuestId] = true } (prompt mode)
         queuedDungeonQuests = {},        -- [dungeonQuestId] = true (Dungeon Prep queue)
         queuedClassQuests = {},          -- [classQuestFinalId] = true (Route-woven Class Chains)
@@ -2043,6 +2044,83 @@ function addon:IsAlertDismissed(questId)
     return char and char.dismissedAlerts and char.dismissedAlerts[questId] or false
 end
 
+function addon:IsSuggestionDismissed(questId, chainIds)
+    if self:GetQuestOverride(questId) == "ignore" then return true end
+    for _, id in ipairs(chainIds or {}) do
+        if self:GetQuestOverride(id) == "ignore" then return true end
+    end
+    return false
+end
+
+function addon:GetDismissedQuestGroup(questId)
+    local choices = self.charDb and self.charDb.char and self.charDb.char.ignoredQuests or {}
+    local value = choices[questId]
+    local root = type(value) == "number" and value or questId
+    local group = choices[root]
+    return root, type(group) == "table" and group or nil
+end
+
+function addon:ClearDismissedQueues()
+    local char=self.charDb and self.charDb.char
+    if not char then return end
+    local function clear(id)
+        if not id then return end
+        if char.queuedClassQuests then char.queuedClassQuests[id]=nil end
+        if char.queuedDungeonQuests then char.queuedDungeonQuests[id]=nil end
+    end
+    for _, chain in ipairs(self.ExcursionManager and self.ExcursionManager.availableClassChains or {}) do
+        if self:IsSuggestionDismissed(chain.questId,chain.chainQuestIds) then clear(chain.finalQuestId or chain.questId) end
+    end
+    for _, candidate in ipairs(self.lastReport and self.lastReport.candidates or {}) do
+        if self:IsSuggestionDismissed(candidate.targetQuestId,candidate.chainQuestIds) then clear(candidate.targetQuestId) end
+    end
+end
+
+function addon:DismissQuestSuggestion(questId, chainIds, name)
+    local char = self.charDb and self.charDb.char
+    if not char or not questId then return end
+    local ids, seen = {questId}, {[questId]=true}
+    -- One saved group per quest, no history; chain metadata is capped/deduped.
+    for _, id in ipairs(chainIds or {}) do
+        if not seen[id] and #ids < 64 then ids[#ids+1]=id seen[id]=true end
+    end
+    char.ignoredQuests, char.forcedQuests = char.ignoredQuests or {}, char.forcedQuests or {}
+    for _, id in ipairs(ids) do
+        char.ignoredQuests[id] = questId
+        char.forcedQuests[id] = nil
+        if char.queuedClassQuests then char.queuedClassQuests[id]=nil end
+        if char.queuedDungeonQuests then char.queuedDungeonQuests[id]=nil end
+        if char.dismissedAlerts then char.dismissedAlerts[id]=nil end
+    end
+    char.ignoredQuests[questId] = {name=tostring(name or ("Quest #"..questId)):sub(1,120), questIds=ids}
+    self:ClearDismissedQueues()
+    local manager = self.ExcursionManager
+    if manager then
+        if manager.pendingMilestone and seen[manager.pendingMilestone.rootQuestId] then manager.pendingMilestone=nil end
+        local excursion = manager:GetActiveExcursion()
+        if excursion then
+            local original_roots=manager:GetExcursionRootIds(excursion)
+            local remaining = {}
+            for _, root in ipairs(original_roots) do if not seen[root] then remaining[#remaining+1]=root end end
+            if #remaining == 0 then
+                self.Reliability.pendingRestore = self.Reliability:ActionAnchor(excursion)
+                char.activeExcursion=nil
+            else excursion.rootQuestIds,excursion.rootQuestId=remaining,remaining[1] end
+            if #remaining > 0 and #remaining < #original_roots then
+                local ids={}
+                for _, id in ipairs(excursion.chainIds or {}) do if not seen[id] then ids[#ids+1]=id end end
+                excursion.chainIds=ids
+            elseif #remaining > 0 and self:IsSuggestionDismissed(nil, excursion.chainIds) then
+                excursion.suspended=true
+                self.Reliability.notice="Detour paused after a quest was dismissed. Restore it or dismiss the detour to continue."
+            end
+        end
+    end
+    self.expandedRowKey = nil
+    if self.RefreshUI then self:RefreshUI() end
+    self:RequestGuideReload()
+end
+
 function addon:DismissAlert(questId)
     local char = self.charDb and self.charDb.char
     if not char or not questId then return end
@@ -2059,12 +2137,27 @@ function addon:SetQuestOverride(questId, mode)
     char.dismissedAlerts = char.dismissedAlerts or {}
     char.dismissedAlerts[questId] = nil
 
+    if mode ~= "ignore" then
+        local root, group = self:GetDismissedQuestGroup(questId)
+        if group then
+            for _, id in ipairs(group.questIds or {}) do
+                if id == root or char.ignoredQuests[id] == root then
+                    char.ignoredQuests[id]=nil
+                    if char.dismissedMilestones then char.dismissedMilestones[id]=nil end
+                end
+            end
+        end
+    end
+
     if mode == "force" then
         char.forcedQuests[questId] = true
         char.ignoredQuests[questId] = nil
     elseif mode == "ignore" then
-        char.ignoredQuests[questId] = true
+        char.ignoredQuests[questId] = char.ignoredQuests[questId] or true
         char.forcedQuests[questId] = nil
+        if char.queuedClassQuests then char.queuedClassQuests[questId]=nil end
+        if char.queuedDungeonQuests then char.queuedDungeonQuests[questId]=nil end
+        self:ClearDismissedQueues()
     else
         char.forcedQuests[questId] = nil
         char.ignoredQuests[questId] = nil
@@ -2231,6 +2324,7 @@ end
 function addon:SetDungeonQuestQueued(questId, queued)
     local char = self.charDb and self.charDb.char
     if not char or not questId then return end
+    if queued and self:IsSuggestionDismissed(questId) then self:Notify("Restore this suggestion before queuing it.") return end
     char.queuedDungeonQuests = char.queuedDungeonQuests or {}
     if queued then
         char.queuedDungeonQuests[questId] = true
@@ -2248,6 +2342,7 @@ end
 function addon:SetClassQuestQueued(questId, queued)
     local char = self.charDb and self.charDb.char
     if not char or not questId then return end
+    if queued and self:IsSuggestionDismissed(questId) then self:Notify("Restore this suggestion before queuing it.") return end
     char.queuedClassQuests = char.queuedClassQuests or {}
     if queued then
         char.queuedClassQuests[questId] = true
@@ -2330,6 +2425,7 @@ function addon:HandleSlashCommand(input)
             self.charDb.char.dismissedAlerts = {}
             self.charDb.char.dismissedMilestones = {}
             self.charDb.char.dismissedBridges = {}
+            self.charDb.char.dismissedGuideSteps = {}
             self.charDb.char.approvedGuides = {}
             self.charDb.char.queuedDungeonQuests = {}
             self.charDb.char.queuedClassQuests = {}
